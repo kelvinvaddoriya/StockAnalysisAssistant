@@ -28,16 +28,41 @@ SPECIALIST_MODEL = os.getenv('SPECIALIST_MODEL', 'gpt-4o-mini')
 SUPERVISOR_MODEL = os.getenv('SUPERVISOR_MODEL', SPECIALIST_MODEL)
 
 
+def _desk_api_key() -> str:
+    """Return the OpenAI key for the cheap desk tier, refusing silent fallback."""
+    key = os.getenv('DESK_OPENAI_API_KEY', '').strip()
+    if not key:
+        raise RuntimeError(
+            'DESK_OPENAI_API_KEY is not set (refusing to fall back to Thesys OPENAI_API_KEY)'
+        )
+    return key
+
+
 def make_synthesizer_model() -> ChatOpenAI:
     """Thesys-routed C1 model — emits the DSL C1Chat renders."""
-    return ChatOpenAI(model=SYNTHESIZER_MODEL, base_url=THESYS_BASE_URL)
+    return ChatOpenAI(
+        model=SYNTHESIZER_MODEL,
+        base_url=THESYS_BASE_URL,
+        timeout=120,
+        max_retries=2,
+    )
 
 
 def make_specialist_model() -> ChatOpenAI:
     """Cheap plain-text model on real OpenAI for the analyst specialists."""
-    return ChatOpenAI(model=SPECIALIST_MODEL, api_key=os.getenv('DESK_OPENAI_API_KEY'))
+    return ChatOpenAI(
+        model=SPECIALIST_MODEL,
+        api_key=_desk_api_key(),
+        timeout=60,
+        max_retries=2,
+    )
 
 
 def make_supervisor_model() -> ChatOpenAI:
     """Cheap plain-text model on real OpenAI for routing decisions."""
-    return ChatOpenAI(model=SUPERVISOR_MODEL, api_key=os.getenv('DESK_OPENAI_API_KEY'))
+    return ChatOpenAI(
+        model=SUPERVISOR_MODEL,
+        api_key=_desk_api_key(),
+        timeout=60,
+        max_retries=2,
+    )

@@ -21,19 +21,21 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from .models import make_supervisor_model
-from .state import SPECIALISTS, SYNTHESIZER
+from .state import SPECIALISTS, SYNTHESIZER, compact_history
 
 SUPERVISOR_PROMPT = (
     'You are the dispatcher for a stock-research desk with three analysts:\n'
-    '  • "fundamentals" — balance sheet, financial health, long-range valuation.\n'
-    '  • "news" — recent news and market sentiment.\n'
-    '  • "market" — current price and recent price trend.\n\n'
+    '  • "fundamentals" — valuation ratios (P/E, EV/EBITDA, margins, ROE), income '
+    'statement, balance sheet, cash flow, and dividends.\n'
+    '  • "news" — recent news, Wall Street consensus/estimates, and market sentiment.\n'
+    '  • "market" — current price, recent price trend, and analyst price targets.\n\n'
     'Given the user\'s message, choose the MINIMAL set of analysts whose data is '
     'needed to answer it well. Guidance:\n'
     '  - Bare price / "how is it trading" → ["market"].\n'
-    '  - Headlines / "what\'s happening with" → ["news"] (add "market" if price matters).\n'
-    '  - "Is it healthy / undervalued / financials" → ["fundamentals"].\n'
-    '  - Broad "should I buy / full analysis of X" → all three.\n'
+    '  - Headlines / "what\'s happening with" / earnings expectations → ["news"] '
+    '(add "market" if price or target matters).\n'
+    '  - P/E, valuation, revenue, cash flow, dividends, "is it healthy/undervalued" → ["fundamentals"].\n'
+    '  - Broad "should I buy / full analysis / compare X vs Y" → all three.\n'
     '  - Greeting, capability question, or a general finance concept needing NO '
     'live data → [] (empty).\n\n'
     'Return only the analyst names that genuinely add value. Do not pad the list.'
@@ -61,7 +63,7 @@ def supervisor_node(state, *, router=None):
     across turns, so without this, a specialist that ran last turn but NOT this
     turn would leave stale findings for the synthesizer to pick up."""
     router = router or make_supervisor()
-    history = state.get('messages')
+    history = compact_history(state.get('messages'))
     convo = history if history else [HumanMessage(state['query'])]
     decision = router.invoke([SystemMessage(SUPERVISOR_PROMPT), *convo])
     chosen = set(decision.specialists)

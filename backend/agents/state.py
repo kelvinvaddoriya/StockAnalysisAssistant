@@ -8,6 +8,7 @@ Only the supervisor writes `route`; only the entry sets `query`.
 """
 from typing import Annotated, TypedDict
 
+from langchain_core.messages import AIMessage
 from langgraph.graph.message import add_messages
 from typing_extensions import NotRequired
 
@@ -43,3 +44,18 @@ class DeskState(TypedDict):
     # Final merged answer as C1 DSL. Streams to the user token-by-token (step 5);
     # the stored value here is for non-streaming callers / multi-turn memory.
     answer: NotRequired[str]
+
+
+def compact_history(messages: list | None, max_messages: int = 8, max_chars: int = 800) -> list:
+    """Bound conversation history and trim verbose C1 DSL assistant replies
+    for the cheap supervisor/specialist tier without mutating originals."""
+    if not messages:
+        return []
+    compacted = []
+    for msg in messages[-max_messages:]:
+        content = getattr(msg, 'content', None)
+        if isinstance(msg, AIMessage) and isinstance(content, str) and len(content) > max_chars:
+            compacted.append(type(msg)(content[:max_chars] + '… [truncated]'))
+        else:
+            compacted.append(msg)
+    return compacted

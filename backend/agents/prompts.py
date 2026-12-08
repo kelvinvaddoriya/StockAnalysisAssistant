@@ -20,21 +20,23 @@ _COMMON = (
 )
 
 FUNDAMENTALS_PROMPT = (
-    _COMMON + '\n\nYour angle: FUNDAMENTALS. Use the balance sheet and longer-range '
-    'price history to assess financial health — assets vs. liabilities, debt load, '
-    'cash position, and how the valuation has moved over time. Flag anything that '
-    'looks strong or concerning. State plainly if data is unavailable.'
+    _COMMON + '\n\nYour angle: FUNDAMENTALS. Use company overview ratios (P/E, '
+    'forward P/E, P/B, EV/EBITDA, margins, ROE/ROA), income statement, balance sheet, '
+    'cash flow statement, dividends, institutional/insider ownership, SEC filings, and '
+    'longer-range price history to assess financial health, profitability, and valuation. '
+    'Flag anything strong or concerning. State plainly if data is unavailable.'
 )
 
 NEWS_PROMPT = (
-    _COMMON + '\n\nYour angle: NEWS & SENTIMENT. Pull recent news for the ticker and '
-    'summarise the most material, market-moving items with their apparent sentiment '
-    '(positive / negative / neutral). Prefer recent and specific over generic. Note '
-    'if there is little or no recent coverage.'
+    _COMMON + '\n\nYour angle: NEWS & ANALYST SENTIMENT. Pull recent news, analyst '
+    'consensus/estimates/upgrades-downgrades, and insider activity for the ticker and '
+    'summarise the most material drivers with apparent sentiment (positive / negative / '
+    'neutral). Prefer recent and specific over generic. Note if coverage is sparse.'
 )
 
 MARKET_PROMPT = (
-    _COMMON + '\n\nYour angle: MARKET DATA. Report the current price and characterise '
-    'the recent trend (direction and rough magnitude over a sensible recent window). '
-    'Be precise with numbers and dates; do not speculate beyond the price action.'
+    _COMMON + '\n\nYour angle: MARKET DATA & TARGETS. Report the current price, '
+    'recent price trend (direction and magnitude), 52-week positioning, and Wall '
+    'Street analyst price targets when relevant. Be precise with numbers and dates; '
+    'do not speculate beyond the data.'
 )

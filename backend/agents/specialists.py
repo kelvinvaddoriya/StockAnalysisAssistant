@@ -1,7 +1,7 @@
 """
 The three desk specialists.
 
-Each specialist is a self-contained ReAct sub-agent (`create_react_agent`)
+Each specialist is a self-contained ReAct sub-agent (`create_agent`)
 scoped to one domain prompt + a slice of the toolbelt. The `*_node` wrappers are
 the graph nodes (step 4 wires them under the supervisor): they read
 `state['query']`, run the sub-agent, and write a single findings key.
@@ -9,38 +9,55 @@ the graph nodes (step 4 wires them under the supervisor): they read
 The agent is injectable so tests can pass a fake instead of hitting an LLM, and
 so the graph can build each agent once and reuse it across turns.
 """
+from langchain.agents import create_agent
 from langchain_core.messages import HumanMessage
-from langgraph.prebuilt import create_react_agent
 
 from .models import make_specialist_model
 from .prompts import FUNDAMENTALS_PROMPT, MARKET_PROMPT, NEWS_PROMPT
+from .state import compact_history
 from .tools import (
+    get_analyst_forecast,
     get_balance_sheet,
+    get_cash_flow,
+    get_company_overview,
+    get_dividends,
     get_historical_stock_price,
+    get_income_statement,
+    get_insider_and_holders,
+    get_sec_filings,
     get_stock_news,
     get_stock_price,
 )
 
 # Each specialist owns a slice of the toolbelt — this partition is what keeps the
 # domain prompts honest (a news analyst can't wander into balance sheets).
-FUNDAMENTALS_TOOLS = [get_balance_sheet, get_historical_stock_price]
-NEWS_TOOLS = [get_stock_news]
-MARKET_TOOLS = [get_stock_price, get_historical_stock_price]
+FUNDAMENTALS_TOOLS = [
+    get_company_overview,
+    get_income_statement,
+    get_balance_sheet,
+    get_cash_flow,
+    get_dividends,
+    get_insider_and_holders,
+    get_sec_filings,
+    get_historical_stock_price,
+]
+NEWS_TOOLS = [get_stock_news, get_analyst_forecast, get_insider_and_holders]
+MARKET_TOOLS = [get_stock_price, get_historical_stock_price, get_analyst_forecast]
 
 
 def make_specialist(prompt: str, tools: list, model=None):
     """Build a ReAct sub-agent for one analyst domain."""
-    return create_react_agent(model=model or make_specialist_model(), tools=tools, prompt=prompt)
+    return create_agent(model=model or make_specialist_model(), tools=tools, system_prompt=prompt)
 
 
 def _run(agent, state) -> str:
-    """Invoke a specialist on the conversation so far, return its final note.
+    """Invoke a specialist on bounded conversation history, return its final note.
 
-    Passing the full history (not just the latest query) lets the specialist
-    resolve follow-ups like "what about its debt?" against the prior turns."""
-    history = state.get('messages')
+    Passing recent history (not just the latest query) lets the specialist
+    resolve follow-ups like "what about its debt?" against prior turns."""
+    history = compact_history(state.get('messages'))
     msgs = history if history else [HumanMessage(state['query'])]
-    result = agent.invoke({'messages': msgs})
+    result = agent.invoke({'messages': msgs}, config={'recursion_limit': 10})
     return result['messages'][-1].content
 
 

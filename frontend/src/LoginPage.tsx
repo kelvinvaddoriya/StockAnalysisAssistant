@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { supabase } from './supabase'
 import Turnstile, { TURNSTILE_ENABLED } from './Turnstile'
 
-type Mode = 'login' | 'register'
+type Mode = 'login' | 'register' | 'reset'
 
 // Set after any successful sign-in or sign-up. A first-time visitor lands on
 // "Create account"; a returning one lands on "Sign in". Either way there is one
@@ -53,7 +53,16 @@ export default function LoginPage() {
     setLoading(true)
     const options = TURNSTILE_ENABLED ? { captchaToken } : undefined
     try {
-      if (mode === 'register') {
+      if (mode === 'reset') {
+        const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+          redirectTo: window.location.origin,
+        })
+        if (error) {
+          setError(error.message)
+        } else {
+          setSuccess(`Password reset email sent to ${cleanEmail}. Check your inbox.`)
+        }
+      } else if (mode === 'register') {
         const { data, error } = await supabase.auth.signUp({ email: cleanEmail, password, options })
         if (error) {
           setError(error.message)
@@ -89,6 +98,7 @@ export default function LoginPage() {
   }
 
   const isRegister = mode === 'register'
+  const isReset = mode === 'reset'
 
   return (
     <div className="auth-bg">
@@ -108,9 +118,13 @@ export default function LoginPage() {
           </div>
         </div>
 
-        <h1 className="auth-headline">Ask about any stock in plain English.</h1>
+        <h1 className="auth-headline">
+          {isReset ? 'Reset your password.' : 'Ask about any stock in plain English.'}
+        </h1>
         <p className="auth-pitch">
-          An AI analyst desk pulls live prices, fundamentals and news, then gives you one clear briefing with charts.
+          {isReset
+            ? 'Enter the email address on your account and we will send you a reset link.'
+            : 'An AI analyst desk pulls live prices, fundamentals and news, then gives you one clear briefing with charts.'}
         </p>
 
         <form onSubmit={handleSubmit} className="auth-form">
@@ -127,22 +141,34 @@ export default function LoginPage() {
             required
             autoFocus
           />
-          <label className="sr-only" htmlFor="auth-password">Password</label>
-          <input
-            id="auth-password"
-            type="password"
-            placeholder={isRegister ? `Password (min. ${MIN_PASSWORD} characters)` : 'Password'}
-            value={password}
-            onChange={e => setPassword(e.target.value)}
-            className="auth-input"
-            autoComplete={isRegister ? 'new-password' : 'current-password'}
-            minLength={isRegister ? MIN_PASSWORD : undefined}
-            maxLength={72}
-            required
-            aria-describedby={error ? 'auth-error' : undefined}
-          />
+          {!isReset && (
+            <>
+              <label className="sr-only" htmlFor="auth-password">Password</label>
+              <input
+                id="auth-password"
+                type="password"
+                placeholder={isRegister ? `Password (min. ${MIN_PASSWORD} characters)` : 'Password'}
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                className="auth-input"
+                autoComplete={isRegister ? 'new-password' : 'current-password'}
+                minLength={isRegister ? MIN_PASSWORD : undefined}
+                maxLength={72}
+                required
+                aria-describedby={error ? 'auth-error' : undefined}
+              />
+            </>
+          )}
 
-          {TURNSTILE_ENABLED && <Turnstile key={captchaKey} onToken={setCaptchaToken} />}
+          {mode === 'login' && (
+            <div className="auth-forgot-row">
+              <button type="button" className="auth-link auth-forgot" onClick={() => switchMode('reset')}>
+                Forgot password?
+              </button>
+            </div>
+          )}
+
+          {!isReset && TURNSTILE_ENABLED && <Turnstile key={captchaKey} onToken={setCaptchaToken} />}
 
           <div aria-live="polite">
             {success && <p className="auth-success">{success}</p>}
@@ -150,15 +176,26 @@ export default function LoginPage() {
           </div>
 
           <button type="submit" className="auth-btn" disabled={loading}>
-            {loading ? 'Please wait…' : isRegister ? 'Create free account' : 'Sign in'}
+            {loading ? 'Please wait…' : isReset ? 'Send reset link' : isRegister ? 'Create free account' : 'Sign in'}
           </button>
         </form>
 
         <p className="auth-switch">
-          {isRegister ? 'Already have an account?' : 'New to Bourse?'}{' '}
-          <button type="button" className="auth-link" onClick={() => switchMode(isRegister ? 'login' : 'register')}>
-            {isRegister ? 'Sign in' : 'Create an account'}
-          </button>
+          {isReset ? (
+            <>
+              Remembered your password?{' '}
+              <button type="button" className="auth-link" onClick={() => switchMode('login')}>
+                Back to sign in
+              </button>
+            </>
+          ) : (
+            <>
+              {isRegister ? 'Already have an account?' : 'New to Bourse?'}{' '}
+              <button type="button" className="auth-link" onClick={() => switchMode(isRegister ? 'login' : 'register')}>
+                {isRegister ? 'Sign in' : 'Create an account'}
+              </button>
+            </>
+          )}
         </p>
 
         <p className="auth-legal">

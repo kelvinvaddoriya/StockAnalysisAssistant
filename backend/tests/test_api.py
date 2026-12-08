@@ -9,7 +9,7 @@ from main import app, require_user  # noqa: E402
 
 # Grab the fake message classes injected by conftest
 _lc_messages = sys.modules['langchain_core.messages']
-AIMessage   = _lc_messages.AIMessage
+AIMessage = _lc_messages.AIMessage
 ToolMessage = _lc_messages.ToolMessage
 
 
@@ -63,18 +63,32 @@ class TestListChats:
 
 # ── /api/chats/{thread_id} ────────────────────────────────────────────────────
 
+THREAD_UUID = '11111111-1111-4111-8111-111111111111'
+OTHER_USER_ID = '99999999-9999-4999-8999-999999999999'
+
+
 class TestGetChat:
     def test_returns_empty_list_without_db(self, client):
-        r = client.get('/api/chats/some-thread-id')
+        r = client.get(f'/api/chats/{THREAD_UUID}')
         assert r.status_code == 200
         assert r.json() == []
+
+    def test_non_uuid_thread_id_returns_404(self, client):
+        r = client.get('/api/chats/not-a-uuid')
+        assert r.status_code == 404
+
+
+class TestDeleteChat:
+    def test_non_uuid_thread_id_returns_404(self, client):
+        r = client.delete('/api/chats/not-a-uuid')
+        assert r.status_code == 404
 
 
 # ── /api/chat ─────────────────────────────────────────────────────────────────
 
 CHAT_PAYLOAD = {
     'prompt': {'content': 'What is the price of AAPL?', 'id': 'msg-1', 'role': 'user'},
-    'threadId': 'test-thread-001',
+    'threadId': THREAD_UUID,
     'responseId': 'resp-1',
 }
 
@@ -270,3 +284,137 @@ class TestChatRateLimit:
         assert client.post('/api/chat', json=CHAT_PAYLOAD).status_code == 429
         clock[0] += 601
         assert client.post('/api/chat', json=CHAT_PAYLOAD).status_code == 200
+
+
+# ── Security, validation, ownership & checkpoint isolation ────────────────────
+
+def _mock_db_with_owner(owner_id: str | None = None, owner_exc: Exception | None = None):
+    """Build a minimal Supabase mock supporting chats/messages/auth calls."""
+    db = MagicMock()
+
+    def _table(name: str):
+        tbl = MagicMock()
+        for method in ('select', 'eq', 'order', 'limit', 'delete', 'insert', 'update'):
+            getattr(tbl, method).return_value = tbl
+        if owner_exc is not None and name == 'chats':
+            tbl.execute.side_effect = owner_exc
+        elif name == 'chats':
+            data = [{'user_id': owner_id, 'id': THREAD_UUID, 'title': 'T', 'updated_at': '2026-01-01'}] if owner_id else []
+            tbl.execute.return_value = MagicMock(data=data)
+        else:
+            tbl.execute.return_value = MagicMock(data=[])
+        return tbl
+
+    db.table.side_effect = _table
+    return db
+
+
+class TestSecurityAndValidation:
+    def test_security_headers_present(self, client):
+        r = client.get('/api/health')
+        assert r.headers['x-content-type-options'] == 'nosniff'
+        assert r.headers['x-frame-options'] == 'DENY'
+        assert r.headers['referrer-policy'] == 'no-referrer'
+
+    def test_oversized_prompt_rejected(self, client):
+        payload = {
+            **CHAT_PAYLOAD,
+            'prompt': {**CHAT_PAYLOAD['prompt'], 'content': 'x' * 8001},
+        }
+        assert client.post('/api/chat', json=payload).status_code == 422
+
+    def test_empty_stripped_xml_prompt_rejected(self, client):
+        payload = {
+            **CHAT_PAYLOAD,
+            'prompt': {**CHAT_PAYLOAD['prompt'], 'content': '<content thesys="true">   </content>'},
+        }
+        assert client.post('/api/chat', json=payload).status_code == 422
+
+    def test_non_uuid_thread_id_rejected(self, client):
+        payload = {**CHAT_PAYLOAD, 'threadId': 'not-a-uuid'}
+        assert client.post('/api/chat', json=payload).status_code == 422
+
+    def test_require_user_hides_raw_auth_exception(self, monkeypatch):
+        import main as m
+        fake_db = MagicMock()
+        fake_db.auth.get_user.side_effect = RuntimeError('secret internal JWT stack trace')
+        monkeypatch.setattr(m, 'db', fake_db)
+        with TestClient(app) as c:
+            r = c.get('/api/chats', headers={'Authorization': 'Bearer bad-token'})
+        assert r.status_code == 401
+        assert r.json()['detail'] == 'Invalid token'
+        assert 'secret internal' not in r.text
+
+    def test_health_deep_hides_db_exceptions(self, client, monkeypatch):
+        import main as m
+        fake_db = MagicMock()
+        fake_db.table.side_effect = RuntimeError('postgres://user:secret@host/db')
+        monkeypatch.setattr(m, 'db', fake_db)
+        r = client.get('/api/health?deep=1')
+        assert r.status_code == 200
+        body = r.json()
+        assert body['db'] is False
+        assert 'chats_error' not in body
+        assert 'messages_error' not in body
+        assert 'secret' not in r.text
+
+    def test_mid_stream_failure_skips_db_save(self, client, monkeypatch):
+        import main as m
+        save_mock = MagicMock()
+        monkeypatch.setattr(m, '_save_to_db', save_mock)
+
+        def _boom(*args, **kwargs):
+            yield ('messages', (AIMessage('Partial'), {'langgraph_node': 'synthesizer'}))
+            raise RuntimeError('stream boom')
+
+        mock_desk = MagicMock()
+        mock_desk.stream.side_effect = _boom
+        monkeypatch.setattr(m, 'desk', mock_desk)
+
+        r = client.post('/api/chat', json=CHAT_PAYLOAD)
+        assert r.status_code == 200
+        assert save_mock.call_count == 0
+
+    def test_cross_user_access_returns_404(self, client, monkeypatch):
+        import main as m
+        monkeypatch.setattr(m, 'db', _mock_db_with_owner(owner_id=OTHER_USER_ID))
+        assert client.get(f'/api/chats/{THREAD_UUID}').status_code == 404
+        assert client.delete(f'/api/chats/{THREAD_UUID}').status_code == 404
+        assert client.post('/api/chat', json=CHAT_PAYLOAD).status_code == 404
+
+    def test_chat_owner_db_error_fails_closed_with_503(self, client, monkeypatch):
+        import main as m
+        monkeypatch.setattr(m, 'db', _mock_db_with_owner(owner_exc=RuntimeError('db down')))
+        assert client.get(f'/api/chats/{THREAD_UUID}').status_code == 503
+        assert client.delete(f'/api/chats/{THREAD_UUID}').status_code == 503
+        assert client.post('/api/chat', json=CHAT_PAYLOAD).status_code == 503
+
+    def test_delete_chat_purges_checkpoints(self, client, monkeypatch):
+        import main as m
+        monkeypatch.setattr(m, 'db', _mock_db_with_owner(owner_id=_fake_user()['id']))
+        cp = MagicMock()
+        monkeypatch.setattr(m, 'checkpointer', cp)
+        r = client.delete(f'/api/chats/{THREAD_UUID}')
+        assert r.status_code == 200
+        assert r.json() == {'ok': True}
+        expected_scoped = f"{_fake_user()['id']}:{THREAD_UUID}"
+        cp.delete_thread.assert_any_call(expected_scoped)
+        cp.delete_thread.assert_any_call(THREAD_UUID)
+
+    def test_chat_scopes_langgraph_thread_id_by_user(self, client, monkeypatch):
+        import main as m
+        captured = {}
+
+        def _capture(*args, **kwargs):
+            captured['config'] = kwargs.get('config')
+            yield ('messages', (AIMessage('ok'), {'langgraph_node': 'synthesizer'}))
+
+        mock_desk = MagicMock()
+        mock_desk.stream.side_effect = _capture
+        monkeypatch.setattr(m, 'desk', mock_desk)
+
+        r = client.post('/api/chat', json=CHAT_PAYLOAD)
+        assert r.status_code == 200
+        assert captured['config'] == {
+            'configurable': {'thread_id': f"{_fake_user()['id']}:{THREAD_UUID}"}
+        }

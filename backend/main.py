@@ -7,12 +7,13 @@ import logging
 import threading
 from collections import defaultdict, deque
 from datetime import datetime, timezone
+from uuid import UUID
 
 from dotenv import load_dotenv
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 import uvicorn
-from fastapi import FastAPI, BackgroundTasks, Depends, Header, HTTPException
+from fastapi import FastAPI, BackgroundTasks, Depends, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
@@ -24,6 +25,7 @@ from supabase import create_client, Client as SupabaseClient
 # The multi-agent "analyst desk" — supervisor → specialists → synthesizer.
 from agents.graph import build_desk_graph
 from agents.state import SUPERVISOR, SYNTHESIZER
+from routes_market import create_market_router
 
 logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 log = logging.getLogger(__name__)
@@ -47,6 +49,7 @@ else:
 # ---------------------------------------------------------------------------
 app = FastAPI()
 
+
 def _clean_origin(raw: str) -> str:
     # Dashboard paste artifacts: surrounding quotes and a trailing slash both
     # produce a value that silently never matches, since CORS compares origins
@@ -63,14 +66,14 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=['GET', 'POST', 'DELETE', 'OPTIONS'],
+    allow_headers=['Authorization', 'Content-Type'],
 )
 
 
 @app.middleware('http')
-async def _allow_timing(request, call_next):
-    """Let the SPA read Resource Timing for its own API calls.
+async def _security_and_timing(request: Request, call_next):
+    """Attach security headers and Timing-Allow-Origin for allowlisted origins.
 
     Now that the SPA and API are on different origins, responseStart/transferSize
     are zeroed out in the browser unless the response opts in. Without this you
@@ -78,6 +81,9 @@ async def _allow_timing(request, call_next):
     looks identical from the client. Scoped to allowlisted origins only.
     """
     response = await call_next(request)
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('X-Frame-Options', 'DENY')
+    response.headers.setdefault('Referrer-Policy', 'no-referrer')
     origin = _clean_origin(request.headers.get('origin', ''))
     if origin and origin in _origins:
         response.headers['Timing-Allow-Origin'] = origin
@@ -136,16 +142,28 @@ desk = build_desk_graph(checkpointer)
 # ---------------------------------------------------------------------------
 # Request / response models
 # ---------------------------------------------------------------------------
+MAX_PROMPT_CHARS = 8000
+
+
 class PromptObject(BaseModel):
-    content: str
-    id: str
-    role: str
+    content: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS)
+    id: str = Field(max_length=128)
+    role: str = Field(max_length=32)
 
 
 class RequestObject(BaseModel):
     prompt: PromptObject
     threadId: str
-    responseId: str
+    responseId: str = Field(max_length=128)
+
+    @field_validator('threadId')
+    @classmethod
+    def _thread_id_must_be_uuid(cls, v: str) -> str:
+        try:
+            UUID(v)
+        except (ValueError, AttributeError, TypeError):
+            raise ValueError('threadId must be a UUID')
+        return v
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +205,7 @@ def thinkitem(title: str) -> str:
 
 _XML_WRAPPER = re.compile(r'<content[^>]*>(.*?)</content>', re.DOTALL | re.IGNORECASE)
 
+
 def strip_thesys_xml(text: str) -> str:
     """C1Chat wraps messages as <content thesys="true">…</content> — extract the inner text."""
     m = _XML_WRAPPER.search(text)
@@ -212,10 +231,10 @@ def extract_title(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Auth
+# Auth & validation helpers
 # ---------------------------------------------------------------------------
 
-async def require_user(authorization: str | None = Header(default=None)) -> dict:
+def require_user(authorization: str | None = Header(default=None)) -> dict:
     """Validate the Supabase access token on the Authorization header and
     return the authenticated user. Raises 401 if missing/invalid."""
     if not db:
@@ -226,11 +245,37 @@ async def require_user(authorization: str | None = Header(default=None)) -> dict
     try:
         result = db.auth.get_user(token)
     except Exception as e:
-        raise HTTPException(status_code=401, detail=f'Invalid token: {e}')
+        log.warning('Token validation failed: %s', e)
+        raise HTTPException(status_code=401, detail='Invalid token')
     user = getattr(result, 'user', None)
     if not user or not user.id:
         raise HTTPException(status_code=401, detail='Invalid token')
     return {'id': user.id, 'email': user.email}
+
+
+def _require_valid_thread_id(thread_id: str) -> None:
+    """Path-param counterpart of RequestObject.threadId; returns 404 on non-UUID."""
+    try:
+        UUID(thread_id)
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(status_code=404, detail='Chat not found')
+
+
+def _checkpoint_thread_id(user_id: str, thread_id: str) -> str:
+    """Namespace LangGraph checkpoints per user to prevent cross-user leaks."""
+    return f'{user_id}:{thread_id}'
+
+
+def _delete_checkpoints(thread_id: str, user_id: str) -> None:
+    """Purge LangGraph checkpoint state when a thread is deleted."""
+    delete_fn = getattr(checkpointer, 'delete_thread', None)
+    if not callable(delete_fn):
+        return
+    for key in (_checkpoint_thread_id(user_id, thread_id), thread_id):
+        try:
+            delete_fn(key)
+        except Exception as e:
+            log.error('Delete checkpoint failed for %s: %s', key, e)
 
 
 # ---------------------------------------------------------------------------
@@ -252,10 +297,19 @@ _chat_hits: dict[str, deque[float]] = defaultdict(deque)
 _chat_hits_lock = threading.Lock()
 
 
+def _prune_stale_rate_entries(now: float) -> None:
+    """Evict user keys whose most recent request is older than the max window."""
+    stale = [uid for uid, q in _chat_hits.items() if not q or now - q[-1] >= _CHAT_WINDOW_MAX]
+    for uid in stale:
+        del _chat_hits[uid]
+
+
 def _check_chat_rate(user_id: str) -> None:
     """Record one chat request for user_id, or raise 429 if a limit is hit."""
     now = time.monotonic()
     with _chat_hits_lock:
+        if len(_chat_hits) > 500:
+            _prune_stale_rate_entries(now)
         hits = _chat_hits[user_id]
         while hits and now - hits[0] >= _CHAT_WINDOW_MAX:
             hits.popleft()
@@ -285,7 +339,7 @@ def _human_wait(seconds: int) -> str:
 # ---------------------------------------------------------------------------
 
 @app.get('/api/health')
-async def health(deep: int = 0):
+def health(deep: int = 0):
     """Liveness by default; full dependency probe with ?deep=1.
 
     Render polls this every few seconds. Probing Supabase on every poll cost
@@ -302,17 +356,17 @@ async def health(deep: int = 0):
             status['db'] = True
             status['tables'].append('chats')
         except Exception as e:
-            status['chats_error'] = str(e)
+            log.error('Health check (chats) failed: %s', e)
         try:
             db.table('messages').select('id').limit(1).execute()
             status['tables'].append('messages')
         except Exception as e:
-            status['messages_error'] = str(e)
+            log.error('Health check (messages) failed: %s', e)
     return status
 
 
 @app.get('/api/chats')
-async def list_chats(user: dict = Depends(require_user)):
+def list_chats(user: dict = Depends(require_user)):
     if not db:
         return []
     try:
@@ -328,41 +382,51 @@ async def list_chats(user: dict = Depends(require_user)):
             {'thread_id': r['id'], 'title': r['title'], 'updated_at': r['updated_at']}
             for r in result.data
         ]
-    except Exception:
-        return []
+    except Exception as e:
+        log.error('List chats failed for user %s: %s', user['id'], e)
+        raise HTTPException(status_code=503, detail='Database temporarily unavailable')
 
 
 def _chat_owner(thread_id: str) -> str | None:
     """Return the user_id of the chat, or None if it doesn't exist."""
+    result = db.table('chats').select('user_id').eq('id', thread_id).limit(1).execute()
+    return result.data[0]['user_id'] if result.data else None
+
+
+def _resolve_chat_owner(thread_id: str) -> str | None:
+    """Fail-closed owner lookup for HTTP handlers."""
     try:
-        result = db.table('chats').select('user_id').eq('id', thread_id).limit(1).execute()
-        return result.data[0]['user_id'] if result.data else None
-    except Exception:
-        return None
+        return _chat_owner(thread_id)
+    except Exception as e:
+        log.error('Owner lookup failed for thread %s: %s', thread_id, e)
+        raise HTTPException(status_code=503, detail='Database temporarily unavailable')
 
 
 @app.delete('/api/chats/{thread_id}')
-async def delete_chat(thread_id: str, user: dict = Depends(require_user)):
+def delete_chat(thread_id: str, user: dict = Depends(require_user)):
+    _require_valid_thread_id(thread_id)
     if not db:
         return {'ok': False, 'error': 'no db'}
-    if _chat_owner(thread_id) != user['id']:
+    if _resolve_chat_owner(thread_id) != user['id']:
         raise HTTPException(status_code=404, detail='Chat not found')
     try:
         # messages cascade-delete via FK, but be explicit
         db.table('messages').delete().eq('chat_id', thread_id).execute()
         db.table('chats').delete().eq('id', thread_id).eq('user_id', user['id']).execute()
+        _delete_checkpoints(thread_id, user['id'])
         log.info('Deleted thread %s for user %s', thread_id, user['id'])
         return {'ok': True}
     except Exception as e:
         log.error('Delete thread failed: %s', e)
-        return {'ok': False, 'error': str(e)}
+        raise HTTPException(status_code=500, detail='Failed to delete chat')
 
 
 @app.get('/api/chats/{thread_id}')
-async def get_chat(thread_id: str, user: dict = Depends(require_user)):
+def get_chat(thread_id: str, user: dict = Depends(require_user)):
+    _require_valid_thread_id(thread_id)
     if not db:
         return []
-    if _chat_owner(thread_id) != user['id']:
+    if _resolve_chat_owner(thread_id) != user['id']:
         raise HTTPException(status_code=404, detail='Chat not found')
     try:
         result = (
@@ -373,8 +437,52 @@ async def get_chat(thread_id: str, user: dict = Depends(require_user)):
             .execute()
         )
         return result.data
-    except Exception:
-        return []
+    except Exception as e:
+        log.error('Get chat failed for thread %s: %s', thread_id, e)
+        raise HTTPException(status_code=503, detail='Database temporarily unavailable')
+
+
+def _ensure_chat_row(thread_id: str, user_id: str, user_content: str, ts: str) -> bool:
+    """Create or touch the parent chat row, returning False if ownership fails."""
+    try:
+        existing_owner = _chat_owner(thread_id)
+    except Exception as e:
+        log.error('DB owner check failed during save for thread %s: %s', thread_id, e)
+        return False
+
+    if existing_owner is None:
+        try:
+            db.table('chats').insert({
+                'id': thread_id,
+                'title': extract_title(user_content),
+                'updated_at': ts,
+                'user_id': user_id,
+            }).execute()
+            return True
+        except Exception as e:
+            log.error('DB create chat failed: %s', e)
+            return False
+
+    if existing_owner != user_id:
+        log.warning('Refusing to write to thread %s — owned by %s, request from %s',
+                    thread_id, existing_owner, user_id)
+        return False
+
+    try:
+        db.table('chats').update({'updated_at': ts}).eq('id', thread_id).eq('user_id', user_id).execute()
+    except Exception as e:
+        log.error('DB touch chat failed: %s', e)
+    return True
+
+
+def _insert_message(thread_id: str, role: str, content: str) -> bool:
+    """Insert a single chat message row, logging errors instead of raising."""
+    try:
+        db.table('messages').insert({'chat_id': thread_id, 'role': role, 'content': content}).execute()
+        return True
+    except Exception as e:
+        log.error('DB save %s msg failed: %s', role, e)
+        return False
 
 
 def _save_to_db(thread_id: str, user_id: str, user_content: str, assistant_content: str):
@@ -388,54 +496,66 @@ def _save_to_db(thread_id: str, user_id: str, user_content: str, assistant_conte
     log.info('Saving thread %s for user %s — user: %r… assistant: %d chars',
              thread_id, user_id, user_content[:40], len(clean))
 
-    # Insert-or-update: keep existing owner; never let a request hijack
-    # someone else's thread_id by writing into it.
-    existing_owner = _chat_owner(thread_id)
-    if existing_owner is None:
-        try:
-            db.table('chats').insert({
-                'id': thread_id,
-                'title': extract_title(user_content),
-                'updated_at': ts,
-                'user_id': user_id,
-            }).execute()
-        except Exception as e:
-            log.error('DB create chat failed: %s', e)
-            return
-    elif existing_owner != user_id:
-        log.warning('Refusing to write to thread %s — owned by %s, request from %s',
-                    thread_id, existing_owner, user_id)
+    if not _ensure_chat_row(thread_id, user_id, user_content, ts):
         return
-    else:
-        try:
-            db.table('chats').update({'updated_at': ts}).eq('id', thread_id).eq('user_id', user_id).execute()
-        except Exception as e:
-            log.error('DB touch chat failed: %s', e)
+    _insert_message(thread_id, 'user', user_content)
+    if clean and _insert_message(thread_id, 'assistant', clean):
+        log.info('Thread %s saved OK', thread_id)
 
+
+def _route_thinkitems(payload: dict):
+    """Yield ephemeral think-item strings for the specialists picked by supervisor."""
+    supervisor_update = payload.get(SUPERVISOR)
+    if not supervisor_update:
+        return
+    for name in supervisor_update.get('route') or []:
+        title = _STATUS.get(name)
+        if title:
+            yield thinkitem(title)
+
+
+def _extract_synth_text(payload) -> str:
+    """Return user-facing synthesizer token text, filtering specialists and tools."""
+    token, meta = payload
+    if meta.get('langgraph_node') != SYNTHESIZER or isinstance(token, ToolMessage):
+        return ''
+    return extract_text(token.content)
+
+
+def _stream_desk_events(user_content: str, config: dict, chunks: list[str], stream_ok: list[bool],
+                        thread_id: str, user_id: str):
+    """Stream supervisor think-items and synthesizer tokens, guarding mid-stream faults."""
     try:
-        db.table('messages').insert(
-            {'chat_id': thread_id, 'role': 'user', 'content': user_content}
-        ).execute()
-    except Exception as e:
-        log.error('DB save user msg failed: %s', e)
-    try:
-        if clean:
-            db.table('messages').insert(
-                {'chat_id': thread_id, 'role': 'assistant', 'content': clean}
-            ).execute()
-            log.info('Thread %s saved OK', thread_id)
-    except Exception as e:
-        log.error('DB save assistant msg failed: %s', e)
+        for mode, payload in desk.stream(
+            {'query': user_content, 'messages': [HumanMessage(user_content)]},
+            stream_mode=['updates', 'messages'],
+            config=config,
+        ):
+            if mode == 'updates':
+                yield from _route_thinkitems(payload)
+                continue
+            text = _extract_synth_text(payload)
+            if text:
+                chunks.append(text)
+                yield text
+        stream_ok[0] = True
+    except Exception:
+        log.exception('Desk stream failed — thread=%s user=%s', thread_id, user_id)
+        # Deliberately not appended to `chunks`: this must not be persisted as
+        # if it were the assistant's answer.
+        yield '\n\n_The analyst desk hit an error generating this answer. Please try again._'
 
 
 @app.post('/api/chat')
-async def chat(request: RequestObject, background_tasks: BackgroundTasks, user: dict = Depends(require_user)):
+def chat(request: RequestObject, background_tasks: BackgroundTasks, user: dict = Depends(require_user)):
     thread_id = request.threadId
     user_content = strip_thesys_xml(request.prompt.content)
+    if not user_content:
+        raise HTTPException(status_code=422, detail='Prompt content must not be empty')
 
     # Block before spending tokens if the thread exists and isn't theirs.
     if db:
-        owner = _chat_owner(thread_id)
+        owner = _resolve_chat_owner(thread_id)
         if owner is not None and owner != user['id']:
             raise HTTPException(status_code=404, detail='Chat not found')
 
@@ -444,60 +564,21 @@ async def chat(request: RequestObject, background_tasks: BackgroundTasks, user: 
     log.info('Chat request — user=%s thread=%s  prompt=%r…',
              user['id'], thread_id, user_content[:60])
 
-    config = {'configurable': {'thread_id': thread_id}}
+    config = {'configurable': {'thread_id': _checkpoint_thread_id(user['id'], thread_id)}}
     chunks: list[str] = []
+    stream_ok = [False]
 
-    def generate():
-        # 'updates' lets us emit status the moment the supervisor picks a route;
-        # 'messages' streams LLM tokens. Only the synthesizer's tokens are the
-        # user-facing answer — specialist tokens (cheap-model findings) and tool
-        # JSON are filtered out by node name.
-        #
-        # The whole loop is guarded: StreamingResponse has already flushed a 200
-        # by the time this runs, so an exception here cannot become an error
-        # status. Unguarded it just closes the stream, and the user gets an empty
-        # assistant bubble with nothing to go on. Emit something instead.
-        try:
-            for mode, payload in desk.stream(
-                {'query': user_content, 'messages': [HumanMessage(user_content)]},
-                stream_mode=['updates', 'messages'],
-                config=config,
-            ):
-                if mode == 'updates':
-                    supervisor_update = payload.get(SUPERVISOR)
-                    if supervisor_update:
-                        for name in supervisor_update.get('route') or []:
-                            title = _STATUS.get(name)
-                            if title:
-                                yield thinkitem(title)   # ephemeral — not persisted
-                    continue
-
-                # mode == 'messages'
-                token, meta = payload
-                if meta.get('langgraph_node') != SYNTHESIZER:
-                    continue                              # not the final answer
-                if isinstance(token, ToolMessage):
-                    continue                              # never yield raw tool JSON
-                text = extract_text(token.content)
-                if text:
-                    chunks.append(text)                   # only synthesizer text is saved
-                    yield text
-        except Exception:
-            log.exception('Desk stream failed — thread=%s user=%s', thread_id, user['id'])
-            # Deliberately not appended to `chunks`: this must not be persisted as
-            # if it were the assistant's answer.
-            yield '\n\n_The analyst desk hit an error generating this answer. Please try again._'
-
-    # Closure captures `chunks` list by reference.
+    # Closure captures `chunks` and `stream_ok` by reference.
     # BackgroundTasks runs AFTER StreamingResponse is fully sent,
-    # so `chunks` is complete by then.
+    # so both are complete by then. Skip saving on stream error/disconnect.
     def save():
-        _save_to_db(thread_id, user['id'], user_content, ''.join(chunks))
+        if stream_ok[0] and chunks:
+            _save_to_db(thread_id, user['id'], user_content, ''.join(chunks))
 
     background_tasks.add_task(save)
 
     return StreamingResponse(
-        generate(),
+        _stream_desk_events(user_content, config, chunks, stream_ok, thread_id, user['id']),
         media_type='text/event-stream',
         # X-Accel-Buffering tells nginx-based proxies (Render's included) not to
         # buffer the stream. Replaces the EB-only .platform/nginx override.
@@ -507,6 +588,9 @@ async def chat(request: RequestObject, background_tasks: BackgroundTasks, user: 
             'X-Accel-Buffering': 'no',
         },
     )
+
+
+app.include_router(create_market_router(require_user, lambda: db))
 
 
 if __name__ == '__main__':

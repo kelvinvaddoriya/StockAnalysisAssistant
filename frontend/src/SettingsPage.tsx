@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { supabase } from './supabase'
 
 interface Props {
@@ -52,6 +52,11 @@ export default function SettingsPage({ user, displayName: initialName, avatarUrl
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
+  const saveTimerRef = useRef<number | null>(null)
+
+  useEffect(() => () => {
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+  }, [])
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
@@ -98,7 +103,8 @@ export default function SettingsPage({ user, displayName: initialName, avatarUrl
     onSave(name.trim(), avatar)
     setSaving(false)
     setSaved(true)
-    setTimeout(() => setSaved(false), 2200)
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = window.setTimeout(() => setSaved(false), 2200)
   }
 
   const initials = getInitials(name, user.email)
@@ -173,10 +179,10 @@ export default function SettingsPage({ user, displayName: initialName, avatarUrl
             <div className="guide-step">
               <div className="guide-num">01</div>
               <div className="guide-content">
-                <div className="guide-heading">Ask anything about a stock</div>
+                <div className="guide-heading">Ask the AI analyst desk</div>
                 <div className="guide-body">
-                  Type a company name, ticker, or plain-English question — e.g. "What is Apple's current P/E?" or
-                  "Summarise TSLA's last earnings call." Bourse pulls live data and explains it clearly.
+                  Type a company name, ticker, or plain-English question — e.g. "What is Apple's current P/E and free cash flow?" or
+                  "Summarise NVDA's analyst targets and recent news." Bourse pulls live data and explains it clearly.
                 </div>
               </div>
             </div>
@@ -184,10 +190,11 @@ export default function SettingsPage({ user, displayName: initialName, avatarUrl
             <div className="guide-step">
               <div className="guide-num">02</div>
               <div className="guide-content">
-                <div className="guide-heading">Browse past enquiries</div>
+                <div className="guide-heading">Explore Markets, Stock Profiles &amp; Watchlist</div>
                 <div className="guide-body">
-                  Every conversation is saved automatically. Open the sidebar and click any title to
-                  review the full exchange, including charts and data tables.
+                  Use the sidebar tabs to scan daily Market Movers &amp; Screeners, inspect tabbed Stock Profiles
+                  (Overview, Financials, Statistics, Forecast), compare up to 4 stocks side-by-side, track your Watchlist,
+                  and run DCF or CAGR valuations.
                 </div>
               </div>
             </div>

@@ -48,7 +48,7 @@ The browser also talks **directly** to Supabase for login/signup (using the publ
 | Agent framework | LangGraph `StateGraph` — multi-agent desk | `backend/agents/graph.py` |
 | Specialists | `create_react_agent` per domain (fundamentals / news / market) | `backend/agents/specialists.py` |
 | LLMs | Synthesizer: Thesys-routed GPT-5; supervisor + specialists: OpenAI `gpt-4o-mini` | `backend/agents/models.py` |
-| Market data tools | `yfinance` | `backend/agents/tools.py` |
+| Market data tools | `yfinance` (11 desk tools + REST market/stock/discover endpoints) | `backend/market_data.py`, `backend/agents/tools.py`, `backend/routes_market.py` |
 | Auth + DB | Supabase | external (`bfggkbsjnxyptrfotrjc`) |
 | CI/CD | Render + Vercel Git integration (auto-deploy on push to `main`) | `render.yaml` / Vercel dashboard |
 | CI | GitHub Actions (flake8 + pytest, vitest) | `.github/workflows/python-app.yml` |
@@ -161,9 +161,18 @@ Browser                 Supabase                  Backend
 | `content` | `text` | Full message body, including thesys component JSON for assistant turns |
 | `created_at` | `timestamptz` | |
 
+**`watchlist`**
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `uuid PK` | |
+| `user_id` | `uuid NOT NULL` | FK → `auth.users(id)` ON DELETE CASCADE |
+| `ticker` | `text NOT NULL` | Uppercase symbol, `UNIQUE (user_id, ticker)` |
+| `notes` | `text NOT NULL` | Optional short user note |
+| `created_at` | `timestamptz` | |
+
 ### Row-level security
 
-RLS is enabled on both tables with per-user policies (`supabase/migrations/20260524023000_scope_chats_per_user.sql`):
+RLS is enabled on `chats`, `messages`, and `watchlist` with per-user policies (`supabase/migrations/20260524023000_scope_chats_per_user.sql`, `20261208000000_create_watchlist.sql`):
 
 - `chats`: SELECT/INSERT/UPDATE/DELETE only where `auth.uid() = user_id`.
 - `messages`: access only via parent chat ownership (`EXISTS (SELECT 1 FROM chats WHERE chats.id = messages.chat_id AND chats.user_id = auth.uid())`).
@@ -225,8 +234,8 @@ git push origin main
       │                                    output: dist/  (VITE_* env from dashboard)
       │
       └── any push / PR to main      ──► .github/workflows/python-app.yml
-                                           backend:  flake8 + pytest
-                                           frontend: vitest
+                                           backend:  uv sync --frozen + flake8 + pytest
+                                           frontend: eslint + tsc + vitest
                                            (no deploy rights)
 
 every 10 min  ──► .github/workflows/keep-warm.yml
@@ -326,11 +335,10 @@ Three places, depending on tier: backend runtime → add to `render.yaml` (`sync
 
 ## 10. Things to know that aren't obvious from reading the code
 
-- **Conversation memory lives in the checkpointer, and it has to be durable.** The frontend only ever sends the *latest* user turn (see `ChatPage.tsx`), so the checkpointer is the **only** place multi-turn context survives between requests — the `chats`/`messages` tables feed the UI, not the agent. Render's free tier stops the process after ~15 minutes idle, so an in-process saver would silently amnesia every returning user: they'd see their history rendered but the desk would have forgotten it. Hence `PostgresSaver` against Supabase when `DATABASE_URL` is set (`backend/main.py`), falling back to `InMemorySaver` for local dev and tests.
+- **Conversation memory lives in the checkpointer, and it has to be durable.** The frontend only ever sends the *latest* user turn (see `ChatPage.tsx`), so the checkpointer is the **only** place multi-turn context survives between requests — the `chats`/`messages` tables feed the UI, not the agent. Render's free tier stops the process after ~15 minutes idle, so an in-process saver would silently amnesia every returning user: they'd see their history rendered but the desk would have forgotten it. Hence `PostgresSaver` against Supabase when `DATABASE_URL` is set (`backend/main.py`), falling back to `InMemorySaver` for local dev and tests. Checkpointer threads are namespaced as `{user_id}:{thread_id}` to prevent cross-user state leakage, and `DELETE /api/chats/{thread_id}` purges the corresponding checkpoint rows as well.
 - **The Postgres pool needs `prepare_threshold=0`.** Supabase's connection pooler runs pgbouncer in transaction mode, which can't keep server-side prepared statements alive across checkouts. Without that setting (and `autocommit=True`) the checkpointer fails intermittently under concurrency rather than cleanly at startup.
 - **The supervisor clears per-turn scratch.** Because the whole `DeskState` is checkpointed, findings from a specialist that ran last turn would otherwise linger. `supervisor_node` resets `fundamentals/news/market` to `None` at the start of every turn so the synthesizer only ever sees this turn's notes.
-- **Specialist history carries C1 DSL.** The cheap-tier specialists receive the full conversation (so follow-ups like "what about its debt?" resolve), which includes the synthesizer's prior answers verbatim as C1 DSL. It works but is a little noisy for `gpt-4o-mini`; trimming history to plain text before handing it to the cheap tier is a cheap future refinement.
+- **Specialist history is bounded and trimmed.** `compact_history` keeps the most recent turns and truncates verbose C1 DSL assistant replies before handing context to the cheap supervisor/specialist tier.
 - **Health check (`/api/health`) is unauthenticated by design.** It reports liveness and whether a DB is configured — no PII, no chat data. The dependency probe (does Supabase actually answer, which tables exist) is opt-in via `?deep=1`, because Render polls the default path every few seconds and probing Supabase on each poll burned ~34k REST queries a day to tell us nothing that "the process is up" didn't. `render.yaml`'s `healthCheckPath` deliberately points at the cheap path.
 - **`/api/debug-tokens` was removed** for security — it ran the LLM on caller-supplied input with no auth, making it a cost-abuse vector. Restore with care.
-- **`frontend/deploy.ps1`** is a manual escape hatch. CI is the normal path; the script is for one-off pushes when you don't want to wait for CI.
 - **The Supabase project URL (`https://bfggkbsjnxyptrfotrjc.supabase.co`) is not a secret.** It's in the frontend bundle. The anon JWT is also public-by-design. The only Supabase secret is the `service_role` JWT.

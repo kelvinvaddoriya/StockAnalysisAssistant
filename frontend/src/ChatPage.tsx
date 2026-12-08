@@ -1,8 +1,15 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { C1Chat, ThemeProvider, useThreadListManager, useThreadManager } from '@thesysai/genui-sdk'
 import { supabase, authedFetch } from './supabase'
 import { chatProcessMessage } from './chatApi'
+import { addToWatchlist, fetchWatchlist, removeFromWatchlist, type DiscoverStory } from './marketApi'
 import SettingsPage from './SettingsPage'
+import MarketsView from './views/MarketsView'
+import StockProfileView from './views/StockProfileView'
+import CompareView from './views/CompareView'
+import WatchlistView from './views/WatchlistView'
+import CalculatorsView from './views/CalculatorsView'
+import DiscoverView from './views/DiscoverView'
 import { formatDate, profileInitials } from './utils'
 
 interface User {
@@ -23,6 +30,13 @@ interface Props {
 }
 
 function MarketStatus() {
+  const [, setTick] = useState(0)
+
+  useEffect(() => {
+    const id = window.setInterval(() => setTick(t => t + 1), 60_000)
+    return () => window.clearInterval(id)
+  }, [])
+
   const now = new Date()
   const et = new Date(now.toLocaleString('en-US', { timeZone: 'America/New_York' }))
   const day = et.getDay()
@@ -124,8 +138,17 @@ function SparklineLoader() {
 
 // ── ContinuationChat: loads an existing thread AND allows sending new messages ──
 
-function ContinuationChat({ thread }: { thread: Thread }) {
+function ContinuationChatInner({
+  thread,
+  processMessage,
+  onRetry,
+}: {
+  thread: Thread
+  processMessage: typeof chatProcessMessage
+  onRetry: () => void
+}) {
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
 
   const threadListManager = useThreadListManager({
     fetchThreadList: async () => [{
@@ -147,18 +170,27 @@ function ContinuationChat({ thread }: { thread: Thread }) {
   const threadManager = useThreadManager({
     threadListManager,
     loadThread: async (tid) => {
-      const res = await authedFetch(`/api/chats/${tid}`)
-      if (!res.ok) { setLoading(false); return [] }
-      const rows: { role: string; content: string }[] = await res.json()
-      setLoading(false)
-      return rows.map((m, i) => ({
-        id: `${tid}-${i}`,
-        role: m.role as 'user' | 'assistant',
-        content: m.content,
-      }))
+      try {
+        const res = await authedFetch(`/api/chats/${tid}`)
+        if (!res.ok) {
+          setLoadError('Could not load this enquiry.')
+          return []
+        }
+        const rows: { role: string; content: string }[] = await res.json()
+        return rows.map((m, i) => ({
+          id: `${tid}-${i}`,
+          role: m.role as 'user' | 'assistant',
+          content: m.content,
+        }))
+      } catch {
+        setLoadError('Network error while loading this enquiry.')
+        return []
+      } finally {
+        setLoading(false)
+      }
     },
     onUpdateMessage: () => {},
-    processMessage: chatProcessMessage,
+    processMessage,
   })
 
   useEffect(() => {
@@ -173,7 +205,36 @@ function ContinuationChat({ thread }: { thread: Thread }) {
     )
   }
 
+  if (loadError) {
+    return (
+      <div className="conversation">
+        <div className="chat-error" role="alert">
+          <p>{loadError}</p>
+          <button type="button" className="rbtn" onClick={onRetry}>Retry</button>
+        </div>
+      </div>
+    )
+  }
+
   return <C1Chat threadManager={threadManager} agentName="Bourse" />
+}
+
+function ContinuationChat({
+  thread,
+  processMessage,
+}: {
+  thread: Thread
+  processMessage: typeof chatProcessMessage
+}) {
+  const [retryKey, setRetryKey] = useState(0)
+  return (
+    <ContinuationChatInner
+      key={`${thread.thread_id}-${retryKey}`}
+      thread={thread}
+      processMessage={processMessage}
+      onRetry={() => setRetryKey(k => k + 1)}
+    />
+  )
 }
 
 // ── DeleteModal ───────────────────────────────────────────────────────────────
@@ -187,6 +248,17 @@ function DeleteModal({
   onConfirm: () => void
   onCancel: () => void
 }) {
+  const cancelRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    cancelRef.current?.focus()
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onCancel])
+
   return (
     <div className="del-overlay" onClick={onCancel}>
       <div className="del-modal" role="alertdialog" aria-modal="true" aria-labelledby="del-heading" onClick={e => e.stopPropagation()}>
@@ -204,8 +276,8 @@ function DeleteModal({
           </p>
         </div>
         <div className="del-actions">
-          <button className="del-btn del-btn-cancel" onClick={onCancel}>Cancel</button>
-          <button className="del-btn del-btn-confirm" onClick={onConfirm}>Delete</button>
+          <button ref={cancelRef} type="button" className="del-btn del-btn-cancel" onClick={onCancel}>Cancel</button>
+          <button type="button" className="del-btn del-btn-confirm" onClick={onConfirm}>Delete</button>
         </div>
       </div>
     </div>
@@ -214,7 +286,37 @@ function DeleteModal({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-type View = 'chat' | 'settings'
+type View = 'chat' | 'discover' | 'markets' | 'stock' | 'compare' | 'watchlist' | 'calculators' | 'settings'
+
+const DEFAULT_QUICK_TICKERS = ['AAPL', 'NVDA', 'MSFT', 'TSLA']
+
+function extractPillTickers(text: string): string[] {
+  const matches = text.match(/\b[A-Z]{2,5}(?:\.[A-Z]{1,3})?\b/g) ?? []
+  const stop = new Set(['VS', 'AND', 'THE', 'FOR', 'NEW', 'WHAT', 'ARE', 'HOW', 'DCF', 'WACC', 'ETF'])
+  const out: string[] = []
+  for (const m of matches) {
+    if (!stop.has(m) && !out.includes(m)) out.push(m)
+    if (out.length >= 4) break
+  }
+  return out
+}
+
+interface StarterContext {
+  title: string
+  description: string
+  options: { displayText: string; prompt: string }[]
+}
+
+const DEFAULT_STARTERS: StarterContext = {
+  title: 'Bourse Analyst Desk',
+  description: 'Ask about any global stock, financials, analyst targets, or side-by-side comparison.',
+  options: [
+    { displayText: 'NVDA valuation & forecast', prompt: 'Give me a full briefing on NVDA including valuation ratios, analyst price targets, and recent news.' },
+    { displayText: 'Compare AAPL vs MSFT', prompt: 'Compare AAPL and MSFT on valuation, margins, free cash flow, and growth.' },
+    { displayText: 'TSLA financial health', prompt: 'Analyse TSLA balance sheet, cash flow, and recent news.' },
+    { displayText: 'RELIANCE.NS overview', prompt: 'Pull the current price, trend, and fundamentals for RELIANCE.NS.' },
+  ],
+}
 
 export default function ChatPage({ user, onLogout }: Props) {
   const [threads, setThreads] = useState<Thread[]>([])
@@ -222,25 +324,34 @@ export default function ChatPage({ user, onLogout }: Props) {
   const [chatKey, setChatKey] = useState(0)
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 1280)
   const [view, setView] = useState<View>('chat')
+  const [activeTicker, setActiveTicker] = useState('AAPL')
+  const [drawerTicker, setDrawerTicker] = useState<string | null>(null)
+  const [drawerInput, setDrawerInput] = useState('')
+  const [compareTickers, setCompareTickers] = useState<string[]>(['AAPL', 'MSFT'])
+  const [watchlistTickers, setWatchlistTickers] = useState<Set<string>>(() => new Set())
+  const [starterContext, setStarterContext] = useState<StarterContext>(DEFAULT_STARTERS)
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     return (localStorage.getItem('bourse-theme') as 'dark' | 'light') ?? 'dark'
   })
   const [displayName, setDisplayName] = useState('')
-  const [avatarUrl, setAvatarUrl] = useState('')
+  const [avatarUrl, setAvatarUrl] = useState(
+    () => localStorage.getItem(`bourse-avatar-${user.id}`) ?? '',
+  )
   const [pendingDelete, setPendingDelete] = useState<Thread | null>(null)
+  const [deleteError, setDeleteError] = useState('')
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
     localStorage.setItem('bourse-theme', theme)
   }, [theme])
 
-  // load saved display name and avatar on mount
+  // load saved display name on mount
   useEffect(() => {
+    let active = true
     supabase.auth.getUser().then(({ data }) => {
-      setDisplayName(data.user?.user_metadata?.display_name ?? '')
+      if (active) setDisplayName(data.user?.user_metadata?.display_name ?? '')
     })
-    const saved = localStorage.getItem(`bourse-avatar-${user.id}`)
-    if (saved) setAvatarUrl(saved)
+    return () => { active = false }
   }, [user.id])
 
   function toggleTheme() {
@@ -248,14 +359,76 @@ export default function ChatPage({ user, onLogout }: Props) {
   }
 
   const fetchThreads = useCallback(async () => {
-    const res = await authedFetch('/api/chats')
-    if (res.ok) setThreads(await res.json())
+    try {
+      const res = await authedFetch('/api/chats')
+      if (res.ok) setThreads(await res.json())
+    } catch {
+      // keep existing sidebar list on transient network error
+    }
   }, [])
 
   useEffect(() => {
-    fetchThreads()
-    const id = setInterval(fetchThreads, 8000)
-    return () => clearInterval(id)
+    let active = true
+    authedFetch('/api/chats')
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => { if (active && data) setThreads(data) })
+      .catch(() => {})
+    const onVisibility = () => {
+      if (!document.hidden) void fetchThreads()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    const id = window.setInterval(() => {
+      if (!document.hidden) void fetchThreads()
+    }, 60_000)
+    return () => {
+      active = false
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.clearInterval(id)
+    }
+  }, [fetchThreads])
+
+  useEffect(() => {
+    let active = true
+    fetchWatchlist()
+      .then(items => {
+        if (active) setWatchlistTickers(new Set(items.map(i => i.ticker)))
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [])
+
+  const addWatchlistTicker = useCallback(async (sym: string) => {
+    const clean = sym.trim().toUpperCase()
+    await addToWatchlist(clean)
+    setWatchlistTickers(prev => new Set(prev).add(clean))
+  }, [])
+
+  const removeWatchlistTicker = useCallback(async (sym: string) => {
+    const clean = sym.trim().toUpperCase()
+    await removeFromWatchlist(clean)
+    setWatchlistTickers(prev => {
+      const next = new Set(prev)
+      next.delete(clean)
+      return next
+    })
+  }, [])
+
+  const toggleWatchlist = useCallback((sym: string) => {
+    const clean = sym.trim().toUpperCase()
+    if (watchlistTickers.has(clean)) {
+      void removeWatchlistTicker(clean).catch(() => {})
+    } else {
+      void addWatchlistTicker(clean).catch(() => {})
+    }
+  }, [watchlistTickers, addWatchlistTicker, removeWatchlistTicker])
+
+  const handleProcessMessage = useCallback(async (
+    args: Parameters<typeof chatProcessMessage>[0],
+  ) => {
+    const res = await chatProcessMessage(args)
+    window.setTimeout(fetchThreads, 1500)
+    window.setTimeout(fetchThreads, 5000)
+    return res
   }, [fetchThreads])
 
   function closeSidebarOnMobile() {
@@ -265,6 +438,7 @@ export default function ChatPage({ user, onLogout }: Props) {
   }
 
   function openThread(thread: Thread) {
+    setDeleteError('')
     setView('chat')
     setSelectedThread(thread)
     closeSidebarOnMobile()
@@ -276,27 +450,126 @@ export default function ChatPage({ user, onLogout }: Props) {
 
   function deleteThread(e: React.MouseEvent, thread: Thread) {
     e.stopPropagation()
+    setDeleteError('')
     setPendingDelete(thread)
   }
 
   async function confirmDelete() {
     if (!pendingDelete) return
-    await authedFetch(`/api/chats/${pendingDelete.thread_id}`, { method: 'DELETE' })
-    setThreads(prev => prev.filter(t => t.thread_id !== pendingDelete.thread_id))
-    if (selectedThread?.thread_id === pendingDelete.thread_id) closeThread()
+    const target = pendingDelete
+    setDeleteError('')
+    try {
+      const res = await authedFetch(`/api/chats/${target.thread_id}`, { method: 'DELETE' })
+      const body = res.ok ? await res.json().catch(() => null) : null
+      if (!res.ok || body?.ok === false) {
+        setDeleteError('Could not delete enquiry. Please try again.')
+        setPendingDelete(null)
+        return
+      }
+      setThreads(prev => prev.filter(t => t.thread_id !== target.thread_id))
+      if (selectedThread?.thread_id === target.thread_id) closeThread()
+    } catch {
+      setDeleteError('Could not delete enquiry. Please try again.')
+    }
     setPendingDelete(null)
   }
 
   function newChat() {
+    setDeleteError('')
+    setStarterContext(DEFAULT_STARTERS)
     setView('chat')
     closeThread()
     setChatKey(k => k + 1)
-    setTimeout(fetchThreads, 1000)
+    window.setTimeout(fetchThreads, 1000)
     closeSidebarOnMobile()
   }
 
-  async function handleLogout() {
-    await supabase.auth.signOut()
+  function navigateTo(nextView: View) {
+    setView(nextView)
+    closeSidebarOnMobile()
+  }
+
+  function openStock(symbol: string) {
+    setActiveTicker(symbol.trim().toUpperCase())
+    setView('stock')
+    closeSidebarOnMobile()
+  }
+
+  function openCompareWith(symbol: string) {
+    const clean = symbol.trim().toUpperCase()
+    setCompareTickers(prev => {
+      if (prev.includes(clean)) return prev
+      return [clean, ...prev].slice(0, 4)
+    })
+    setView('compare')
+    closeSidebarOnMobile()
+  }
+
+  function askBourse(ctx: StarterContext) {
+    setStarterContext(ctx)
+    setSelectedThread(null)
+    setView('chat')
+    setChatKey(k => k + 1)
+    closeSidebarOnMobile()
+  }
+
+  function askTicker(symbol: string) {
+    const clean = symbol.trim().toUpperCase()
+    askBourse({
+      title: `Briefing: ${clean}`,
+      description: `Choose an analysis angle or type your own question about ${clean}.`,
+      options: [
+        { displayText: `Full investment briefing on ${clean}`, prompt: `Give me a complete briefing on ${clean}: price trend, valuation, financials, analyst targets, and recent news.` },
+        { displayText: `${clean} financial health & cash flow`, prompt: `Analyse ${clean}'s income statement, balance sheet, debt, and free cash flow.` },
+        { displayText: `${clean} Wall Street targets & news`, prompt: `What are Wall Street analyst price targets, consensus ratings, and recent news for ${clean}?` },
+      ],
+    })
+  }
+
+  function askCompare(tickers: string[]) {
+    const list = tickers.join(', ')
+    askBourse({
+      title: `Compare ${tickers.join(' vs ')}`,
+      description: 'Run a side-by-side AI analyst comparison or ask a follow-up.',
+      options: [
+        { displayText: `Compare ${tickers.join(' vs ')}`, prompt: `Compare ${list} across valuation, growth, margins, balance sheet strength, and analyst targets.` },
+      ],
+    })
+  }
+
+  function briefWatchlist(tickers: string[]) {
+    const list = tickers.slice(0, 8).join(', ')
+    askBourse({
+      title: 'Watchlist Briefing',
+      description: `AI desk summary for ${list}.`,
+      options: [
+        { displayText: `Brief my watchlist (${list})`, prompt: `Give me a concise market and news briefing on my watchlist: ${list}.` },
+      ],
+    })
+  }
+
+  function askDiscoverFollowUp(story: DiscoverStory, prompt: string) {
+    const first = story.tickers[0]
+    if (first) setDrawerTicker(first)
+    askBourse({
+      title: story.title,
+      description: `Follow-up context: ${story.provider}`,
+      options: [
+        { displayText: prompt, prompt },
+        ...story.relatedQuestions.filter(q => q !== prompt).slice(0, 2).map(q => ({ displayText: q, prompt: q })),
+      ],
+    })
+  }
+
+  function handleDrawerLookup(e: React.FormEvent) {
+    e.preventDefault()
+    const clean = drawerInput.trim().toUpperCase()
+    if (!clean) return
+    setDrawerTicker(clean)
+    setDrawerInput('')
+  }
+
+  function handleLogout() {
     onLogout()
   }
 
@@ -307,11 +580,26 @@ export default function ChatPage({ user, onLogout }: Props) {
 
   const initials = profileInitials(displayName, user.email)
   const threadTitle = selectedThread?.title ?? 'New enquiry'
-  const topbarEyebrow = view === 'settings' ? 'Account' : 'Enquiry'
-  const topbarTitle   = view === 'settings' ? 'Settings' : threadTitle
+  const topbarMeta: Record<View, { eyebrow: string; title: string }> = {
+    chat: { eyebrow: 'Enquiry', title: threadTitle },
+    discover: { eyebrow: 'Briefings', title: 'Discover' },
+    markets: { eyebrow: 'Research', title: 'Markets & Screener' },
+    stock: { eyebrow: 'Stock Profile', title: activeTicker || 'Lookup' },
+    compare: { eyebrow: 'Research', title: 'Compare Stocks' },
+    watchlist: { eyebrow: 'Portfolio', title: 'Watchlist' },
+    calculators: { eyebrow: 'Models', title: 'DCF & WACC' },
+    settings: { eyebrow: 'Account', title: 'Settings' },
+  }
+  const { eyebrow: topbarEyebrow, title: topbarTitle } = topbarMeta[view]
+  const suggestedTickers = (() => {
+    const fromContext = extractPillTickers(`${threadTitle} ${starterContext.title}`)
+    if (fromContext.length > 0) return fromContext
+    const fromWatchlist = Array.from(watchlistTickers).slice(0, 4)
+    return fromWatchlist.length > 0 ? fromWatchlist : DEFAULT_QUICK_TICKERS
+  })()
 
   return (
-    <ThemeProvider mode='dark'>
+    <ThemeProvider mode={theme}>
       <div className={`app${sidebarOpen ? '' : ' sidebar-collapsed'}`}>
 
         {/* SIDEBAR */}
@@ -337,8 +625,32 @@ export default function ChatPage({ user, onLogout }: Props) {
             <span className="plus">+</span> New enquiry
           </button>
 
+          <nav className="side-nav" aria-label="Workspace sections">
+            {(
+              [
+                ['chat', 'Enquiries'],
+                ['discover', 'Discover'],
+                ['markets', 'Markets & Screener'],
+                ['stock', 'Stock Profile'],
+                ['compare', 'Compare'],
+                ['watchlist', `Watchlist${watchlistTickers.size ? ` (${watchlistTickers.size})` : ''}`],
+                ['calculators', 'DCF & WACC'],
+              ] as [View, string][]
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`side-nav-btn${view === id ? ' active' : ''}`}
+                onClick={() => navigateTo(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+
           <div className="side-section">
             <div className="side-label">Recent enquiries</div>
+            {deleteError && <div className="hist-error" role="alert">{deleteError}</div>}
             <ul className="hist">
               {threads.length === 0 && (
                 <li className="hist-empty">No past enquiries yet</li>
@@ -347,11 +659,17 @@ export default function ChatPage({ user, onLogout }: Props) {
                 <li
                   key={t.thread_id}
                   className={`hist-item${selectedThread?.thread_id === t.thread_id ? ' active' : ''}`}
-                  onClick={() => openThread(t)}
                 >
-                  <span className="hist-title">{t.title}</span>
-                  <span className="hist-time">{formatDate(t.updated_at)}</span>
                   <button
+                    type="button"
+                    className="hist-item-btn"
+                    onClick={() => openThread(t)}
+                  >
+                    <span className="hist-title">{t.title}</span>
+                    <span className="hist-time">{formatDate(t.updated_at)}</span>
+                  </button>
+                  <button
+                    type="button"
                     className="hist-delete"
                     onClick={(e) => deleteThread(e, t)}
                     title="Delete enquiry"
@@ -443,13 +761,118 @@ export default function ChatPage({ user, onLogout }: Props) {
               avatarUrl={avatarUrl}
               onSave={handleProfileSave}
             />
-          ) : selectedThread ? (
-            <div className="c1chat-wrap">
-              <ContinuationChat key={selectedThread.thread_id} thread={selectedThread} />
-            </div>
+          ) : view === 'discover' ? (
+            <DiscoverView
+              onOpenStock={openStock}
+              onAskFollowUp={askDiscoverFollowUp}
+            />
+          ) : view === 'markets' ? (
+            <MarketsView
+              watchlistTickers={watchlistTickers}
+              onToggleWatchlist={toggleWatchlist}
+              onOpenStock={openStock}
+              onAskTicker={askTicker}
+            />
+          ) : view === 'stock' ? (
+            <StockProfileView
+              ticker={activeTicker}
+              watchlistTickers={watchlistTickers}
+              onSelectTicker={openStock}
+              onToggleWatchlist={toggleWatchlist}
+              onCompare={openCompareWith}
+              onAskBourse={askTicker}
+            />
+          ) : view === 'compare' ? (
+            <CompareView
+              initialTickers={compareTickers}
+              onOpenStock={openStock}
+              onAskCompare={askCompare}
+            />
+          ) : view === 'watchlist' ? (
+            <WatchlistView
+              onAddTicker={addWatchlistTicker}
+              onRemoveTicker={removeWatchlistTicker}
+              onOpenStock={openStock}
+              onBriefWatchlist={briefWatchlist}
+            />
+          ) : view === 'calculators' ? (
+            <CalculatorsView />
           ) : (
-            <div className="c1chat-wrap">
-              <C1Chat key={chatKey} processMessage={chatProcessMessage} />
+            <div className="chat-split">
+              <div className="chat-main-col">
+                <div className="chat-research-bar">
+                  <span className="chat-research-label">Research Drawer</span>
+                  <div className="chat-research-pills">
+                    {suggestedTickers.map(sym => (
+                      <button
+                        key={sym}
+                        type="button"
+                        className={`preset-pill${drawerTicker === sym ? ' active' : ''}`}
+                        onClick={() => setDrawerTicker(cur => (cur === sym ? null : sym))}
+                      >
+                        {sym}
+                      </button>
+                    ))}
+                  </div>
+                  <form onSubmit={handleDrawerLookup} className="chat-drawer-form">
+                    <input
+                      type="text"
+                      className="chat-drawer-input"
+                      placeholder="Open ticker…"
+                      value={drawerInput}
+                      onChange={e => setDrawerInput(e.target.value)}
+                      maxLength={15}
+                      aria-label="Open ticker in research drawer"
+                    />
+                  </form>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => setDrawerTicker(cur => (cur ? null : suggestedTickers[0] ?? 'AAPL'))}
+                  >
+                    {drawerTicker ? 'Hide Pane' : 'Open Pane'}
+                  </button>
+                </div>
+
+                <div className="c1chat-wrap">
+                  {selectedThread ? (
+                    <ContinuationChat
+                      key={selectedThread.thread_id}
+                      thread={selectedThread}
+                      processMessage={handleProcessMessage}
+                    />
+                  ) : (
+                    <C1Chat
+                      key={chatKey}
+                      processMessage={handleProcessMessage}
+                      welcomeMessage={{
+                        title: starterContext.title,
+                        description: starterContext.description,
+                      }}
+                      conversationStarters={{
+                        variant: 'short',
+                        options: starterContext.options,
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+
+              {drawerTicker && (
+                <aside className="chat-drawer" aria-label="Stock research drawer">
+                  <StockProfileView
+                    compact
+                    ticker={drawerTicker}
+                    watchlistTickers={watchlistTickers}
+                    onSelectTicker={sym => setDrawerTicker(sym)}
+                    onToggleWatchlist={toggleWatchlist}
+                    onCompare={openCompareWith}
+                    onAskBourse={askTicker}
+                    onExpandFull={() => openStock(drawerTicker)}
+                    onCloseDrawer={() => setDrawerTicker(null)}
+                  />
+                </aside>
+              )}
             </div>
           )}
         </main>

@@ -11,12 +11,18 @@ The supervisor's conditional edge fans out to exactly the chosen specialists
 branches were triggered. An empty route skips the desk and goes straight to the
 synthesizer (the fast-path / no-data case).
 
-Production usage is just `build_desk_graph(checkpointer)`; each node then builds
-its own model lazily. The `router` / `agents` / `synth_model` hooks exist so the
-graph can be driven entirely offline in tests with fakes injected — no network.
+Production usage is just `build_desk_graph(checkpointer)`; each node lazily
+builds its model/agent once per compiled graph and reuses it across turns.
+The `router` / `agents` / `synth_model` hooks exist so the graph can be driven
+entirely offline in tests with fakes injected — no network.
 """
+import threading
+
 from langgraph.graph import END, START, StateGraph
 
+from . import models as _models_mod
+from . import specialists as _specialists_mod
+from . import supervisor as _supervisor_mod
 from .specialists import fundamentals_node, market_node, news_node
 from .state import SPECIALISTS, SUPERVISOR, SYNTHESIZER, DeskState
 from .supervisor import route_after_supervisor, supervisor_node
@@ -27,30 +33,43 @@ def build_desk_graph(checkpointer=None, *, router=None, agents=None, synth_model
     """Compile the analyst-desk graph.
 
     Args:
-        checkpointer: LangGraph checkpointer for per-thread memory (InMemorySaver
-            in production today).
-        router: injected supervisor router (test hook; None ⇒ build real one).
-        agents: dict of {specialist_name: agent} test hooks (None ⇒ build real).
-        synth_model: injected synthesizer model (test hook; None ⇒ build real).
+        checkpointer: LangGraph checkpointer for per-thread memory (`PostgresSaver`
+            in production when `DATABASE_URL` is set, `InMemorySaver` locally).
+        router: injected supervisor router (test hook; None ⇒ build once & reuse).
+        agents: dict of {specialist_name: agent} test hooks (None ⇒ build once & reuse).
+        synth_model: injected synthesizer model (test hook; None ⇒ build once & reuse).
     """
     agents = agents or {}
+    cache_lock = threading.Lock()
+    cached: dict = {}
 
-    # Thin closures bind the optional test hooks while keeping a clean single-arg
-    # signature for LangGraph. With everything None, nodes build real models.
+    def _get(key, factory):
+        with cache_lock:
+            if key not in cached:
+                cached[key] = factory()
+            return cached[key]
+
+    # Thin closures bind the optional test hooks (or cached defaults) while
+    # keeping a clean single-arg signature for LangGraph.
     def _supervisor(state):
-        return supervisor_node(state, router=router)
+        active = router or _get('router', _supervisor_mod.make_supervisor)
+        return supervisor_node(state, router=active)
 
     def _fundamentals(state):
-        return fundamentals_node(state, agent=agents.get('fundamentals'))
+        active = agents.get('fundamentals') or _get('fundamentals', _specialists_mod.make_fundamentals_agent)
+        return fundamentals_node(state, agent=active)
 
     def _news(state):
-        return news_node(state, agent=agents.get('news'))
+        active = agents.get('news') or _get('news', _specialists_mod.make_news_agent)
+        return news_node(state, agent=active)
 
     def _market(state):
-        return market_node(state, agent=agents.get('market'))
+        active = agents.get('market') or _get('market', _specialists_mod.make_market_agent)
+        return market_node(state, agent=active)
 
     def _synthesizer(state):
-        return synthesizer_node(state, model=synth_model)
+        active = synth_model or _get('synth_model', _models_mod.make_synthesizer_model)
+        return synthesizer_node(state, model=active)
 
     specialist_nodes = {
         'fundamentals': _fundamentals,

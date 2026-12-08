@@ -22,7 +22,14 @@ supervisor  →  [ fundamentals ‖ news ‖ market ]  →  synthesizer
 |---|---|---|
 | `get_stock_price` | market | Current closing price for a ticker |
 | `get_historical_stock_price` | market, fundamentals | Price history between two dates |
+| `get_company_overview` | fundamentals | Valuation ratios (P/E, EV/EBITDA), margins, ROE, 52w range |
+| `get_income_statement` | fundamentals | Annual income statement (revenue, margins, net income) |
 | `get_balance_sheet` | fundamentals | Balance sheet data |
+| `get_cash_flow` | fundamentals | Annual cash flow statement (operating CF, capex, FCF) |
+| `get_dividends` | fundamentals | Dividend rate, yield, payout ratio, payout history |
+| `get_insider_and_holders` | fundamentals, news | Major/institutional holders, insider trades, analyst upgrades |
+| `get_sec_filings` | fundamentals | Recent SEC filings (`10-K`, `10-Q`, `8-K`) with EDGAR links |
+| `get_analyst_forecast` | news, market | Analyst price targets, consensus ratings, EPS/revenue estimates |
 | `get_stock_news` | news | Recent news articles |
 
 Only synthesizer tokens reach the browser; specialist chatter and tool JSON are filtered out and surfaced as ephemeral "Analysing fundamentals…" status lines. Multi-turn context lives in a LangGraph checkpointer — Postgres-backed in production, in-memory locally.
@@ -158,7 +165,7 @@ Production-only vars (`DATABASE_URL`, `ALLOWED_ORIGINS`, `VITE_API_BASE`) are se
 
 ## API
 
-All `/api/chat*` endpoints require `Authorization: Bearer <supabase access_token>`.
+All `/api/chat*`, `/api/market/*`, `/api/stocks/*`, and `/api/watchlist*` endpoints require `Authorization: Bearer <supabase access_token>`.
 
 | Endpoint | Purpose |
 |---|---|
@@ -166,6 +173,21 @@ All `/api/chat*` endpoints require `Authorization: Bearer <supabase access_token
 | `GET /api/chats` | List the caller's threads |
 | `GET /api/chats/{thread_id}` | Fetch one thread's messages |
 | `DELETE /api/chats/{thread_id}` | Delete a thread |
+| `GET /api/market/search` | Search tickers / company names |
+| `GET /api/market/movers` | Preset movers (`day_gainers`, `day_losers`, `most_actives`, …) |
+| `GET /api/market/screener` | Custom EquityQuery stock screener |
+| `GET /api/market/compare` | Compare 2–4 tickers with normalized `%` series |
+| `GET /api/market/discover` | Market briefings feed with follow-up questions |
+| `GET /api/stocks/{ticker}/overview` | Company profile, live quote, valuation ratios, margins |
+| `GET /api/stocks/{ticker}/chart` | Historical OHLCV series (`1d`–`5y`) |
+| `GET /api/stocks/{ticker}/history` | Up/down days, turnover stats, and OHLCV history table |
+| `GET /api/stocks/{ticker}/financials` | Income, balance sheet, cash flow (`annual`/`quarterly`) |
+| `GET /api/stocks/{ticker}/forecast` | Analyst price targets, consensus, EPS/revenue estimates |
+| `GET /api/stocks/{ticker}/holders` | Major/institutional holders, insider trades, upgrades |
+| `GET /api/stocks/{ticker}/filings` | Recent SEC filings with EDGAR links |
+| `GET /api/stocks/{ticker}/dividends` | Dividend metrics and cash payout history |
+| `GET /api/stocks/{ticker}/news` | Recent compacted news items |
+| `GET / POST / DELETE /api/watchlist` | Manage user's saved stock watchlist |
 | `GET /api/health` | Liveness (unauthenticated). `?deep=1` also probes Supabase |
 
 **`POST /api/chat` request body:**
