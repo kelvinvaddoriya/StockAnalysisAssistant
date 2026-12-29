@@ -2,6 +2,7 @@
 from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
+import pandas as pd
 import pytest
 import yfinance as yf
 
@@ -14,6 +15,7 @@ from agents.tools import (
     get_income_statement,
     get_insider_and_holders,
     get_sec_filings,
+    get_stock_news,
 )
 from main import app, require_user
 
@@ -340,3 +342,116 @@ class TestNeymanFeatures:
 
         monkeypatch.setattr('routes_market.get_discover_feed', lambda lim: [{'id': '1', 'title': 'Story'}])
         assert client.get('/api/market/discover?limit=5').json()['stories'][0]['id'] == '1'
+
+    def test_news_fallback_shared_by_api_and_agent(self, monkeypatch):
+        flat = [{
+            'title': 'Apple Rally',
+            'publisher': 'Reuters',
+            'link': 'https://example.com/aapl',
+            'providerPublishTime': 1796746321,
+        }]
+        compacted = market_data.compact_news(flat)
+        assert compacted[0]['provider'] == 'Reuters'
+        assert compacted[0]['url'] == 'https://example.com/aapl'
+        assert compacted[0]['pubDate'].startswith('2026-')
+
+        # get_stock_news_list falls back to yf.Search when Ticker.news raises
+        bad_ticker = MagicMock()
+        type(bad_ticker).news = property(lambda self: (_ for _ in ()).throw(RuntimeError('down')))
+        monkeypatch.setattr(yf, 'Ticker', MagicMock(return_value=bad_ticker))
+        monkeypatch.setattr(yf, 'Search', MagicMock(return_value=MagicMock(news=flat)))
+        items = market_data.get_stock_news_list('AAPL')
+        assert len(items) == 1 and items[0]['title'] == 'Apple Rally'
+
+        assert get_stock_news(' aapl ') == items
+        yf.Ticker.assert_called_once_with('AAPL')
+        yf.Search.assert_called_once()
+
+    def test_format_epoch_converts_unix_time_and_rejects_invalid_values(self):
+        assert market_data._format_epoch(1794441600) == '2026-11-12'
+
+        assert market_data._format_epoch(float('nan')) is None
+        assert market_data._format_epoch(10**20) is None
+
+    def test_custom_screener_respects_count(self, monkeypatch):
+        monkeypatch.setattr(yf, 'EquityQuery', MagicMock(side_effect=lambda op, args: {'op': op, 'args': args}))
+        monkeypatch.setattr(yf, 'screen', MagicMock(return_value={
+            'quotes': [{'symbol': f'T{i}', 'shortName': f'Co {i}'} for i in range(10)]
+        }))
+        assert len(market_data.get_screener_results(None, sector='Technology', count=4)) == 4
+
+        assert yf.screen.call_args.kwargs['size'] == 4
+
+    def test_records_omit_numeric_index_and_empty_urls(self):
+        df_range = MagicMock()
+        df_range.empty = False
+        df_range.columns = ['Date Reported', 'Holder', 'URL']
+        df_range.head.return_value = df_range
+        df_range.iterrows.return_value = [
+            (0, {'Date Reported': '2026-09-30 00:00:00', 'Holder': 'Blackrock', 'URL': ''})
+        ]
+        df_range.head.return_value.index = [0]
+        recs = market_data._df_to_records(df_range)
+        assert recs == [{'Date Reported': '2026-09-30', 'Holder': 'Blackrock'}]
+
+
+def test_unfiltered_screener_uses_standalone_region_clause(monkeypatch):
+    query = MagicMock()
+    monkeypatch.setattr(yf, 'EquityQuery', query)
+    monkeypatch.setattr(yf, 'screen', MagicMock(return_value={'quotes': [{'symbol': 'AAPL'}]}))
+    assert market_data.get_screener_results(None)[0]['symbol'] == 'AAPL'
+    query.assert_called_once_with('eq', ['region', 'us'])
+    assert yf.screen.call_args.args[0] is query.return_value
+
+
+def test_overview_never_reports_previous_close_as_current(monkeypatch):
+    info = {'previousClose': 90, 'currentPrice': float('nan')}
+    monkeypatch.setattr(yf, 'Ticker', MagicMock(return_value=MagicMock(info=info)))
+    assert market_data.get_stock_overview('ABC') is None
+    info['regularMarketPrice'] = 91
+    assert market_data.get_stock_overview('ABC')['price'] == 91
+
+
+def test_recover_daily_ohlc_only_for_matching_exchange_date(monkeypatch):
+    dates = pd.date_range('2026-12-28', periods=2, tz='Asia/Tokyo')
+    hist = pd.DataFrame({'Open': [10, 11], 'Close': [11, None], 'High': [11, None]}, index=dates)
+    info = {
+        'regularMarketTime': int(dates[-1].timestamp()),  # Still Dec 28 in UTC.
+        'regularMarketPrice': 12, 'regularMarketOpen': 10, 'regularMarketDayHigh': 13,
+    }
+    instrument = MagicMock(info=info)
+    instrument.history.return_value = hist
+    monkeypatch.setattr(yf, 'Ticker', MagicMock(return_value=instrument))
+    assert market_data.get_price_chart('7203.T', '1m')[-1] == {
+        'date': '2026-12-29', 'open': 11, 'close': 12, 'high': 13, 'low': None, 'volume': None,
+    }
+    assert len(market_data.get_price_chart('7203.T', '1d')) == 1
+    info['regularMarketTime'] -= 86400
+    assert len(market_data.get_price_chart('7203.T', '3m')) == 1
+
+
+@pytest.mark.parametrize('window,interval', [('1d', '5m'), ('1w', '30m'), ('5y', '1wk')])
+def test_history_stats_use_daily_bars_independent_of_chart_cache(monkeypatch, window, interval):
+    instrument = MagicMock()
+    instrument.history.return_value = pd.DataFrame({'Close': [10]}, index=pd.to_datetime(['2026-12-29']))
+    monkeypatch.setattr(yf, 'Ticker', MagicMock(return_value=instrument))
+    market_data.get_price_chart('AAPL', window)
+    market_data.get_historical_stats('AAPL', window)
+    assert [call.kwargs['interval'] for call in instrument.history.call_args_list] == [interval, '1d']
+
+
+def test_company_news_requires_matching_listing_or_exact_company_name(monkeypatch):
+    instrument = MagicMock(news=[], info={'longName': 'Toyota Motor Corporation', 'currentPrice': 3554})
+    monkeypatch.setattr(yf, 'Ticker', MagicMock(return_value=instrument))
+    company = MagicMock(
+        quotes=[
+            {'symbol': 'TM', 'longname': 'Toyota Motor Corporation'},
+            {'symbol': 'OTHER', 'longname': 'Toyota Industries'},
+        ],
+        news=[
+            {'title': 'Matched', 'link': 'https://example.com/news', 'relatedTickers': ['TM']},
+            {'title': 'Unrelated', 'link': 'https://example.com/other', 'relatedTickers': ['OTHER']},
+        ],
+    )
+    monkeypatch.setattr(yf, 'Search', MagicMock(side_effect=[MagicMock(news=[]), company]))
+    assert market_data.get_stock_news_list('7203.T') == [{'title': 'Matched', 'url': 'https://example.com/news'}]

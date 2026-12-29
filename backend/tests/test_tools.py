@@ -6,12 +6,13 @@ so the tool functions are callable directly and every Yahoo call is countable.
 import math
 from unittest.mock import MagicMock
 
+import pandas as pd
 import pytest
 import yfinance as yf          # the conftest stub
 
+from market_data import compact_news
 from agents.tools import (
     ALL_TOOLS,
-    _compact_news,
     _sanitize_balance_sheet,
     get_balance_sheet,
     get_historical_stock_price,
@@ -113,7 +114,7 @@ class TestSanitizers:
                 },
             }
         ]
-        assert _compact_news(raw) == [
+        assert compact_news(raw) == [
             {
                 'title': 'Headline',
                 'summary': 'Summary',
@@ -122,3 +123,26 @@ class TestSanitizers:
                 'url': 'https://example.com/a',
             }
         ]
+
+
+def test_history_uses_iso_dates_and_omits_nonfinite_closes(monkeypatch):
+    hist = pd.DataFrame(
+        {'Close': [33.5, math.nan, 34.0]},
+        index=pd.date_range('2026-12-01', periods=3, tz='Asia/Tokyo'),
+    )
+    instrument = MagicMock()
+    instrument.history.return_value = hist
+    monkeypatch.setattr(yf, 'Ticker', MagicMock(return_value=instrument))
+    assert get_historical_stock_price('7203.T', '2026-12-01', '2026-12-04') == {
+        '2026-12-01': 33.5, '2026-12-03': 34.0,
+    }
+
+
+def test_missing_close_never_returns_or_caches_nan(monkeypatch):
+    hist = pd.DataFrame({'Close': [math.nan]}, index=pd.date_range('2026-12-29', periods=1, tz='Asia/Tokyo'))
+    instrument = MagicMock(info={'regularMarketTime': 0, 'regularMarketPrice': 10.0})
+    instrument.history.return_value = hist
+    monkeypatch.setattr(yf, 'Ticker', MagicMock(return_value=instrument))
+    assert 'No data' in get_stock_price('7203.T')
+    instrument.info['regularMarketTime'] = int(hist.index[0].timestamp())
+    assert get_stock_price('7203.T') == 10.0

@@ -7,6 +7,7 @@ exceptions, logs a warning, and degrades gracefully (returning `None`, `[]`,
 or `{}`) rather than raising on user input or transient Yahoo errors.
 """
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import functools
 import logging
 import math
@@ -116,6 +117,17 @@ def _format_col_label(col) -> str:
     return str(col).split(' ')[0]
 
 
+def _format_epoch(val, fmt: str = '%Y-%m-%d') -> str | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        try:
+            return datetime.fromtimestamp(val, tz=timezone.utc).strftime(fmt)
+        except (OverflowError, OSError, ValueError):
+            return None
+    return _format_col_label(val)
+
+
 def _df_to_table(df, max_cols: int = 5) -> dict:
     """Convert a financial-statement DataFrame into JSON-safe periods + rows."""
     if df is None or getattr(df, 'empty', True):
@@ -135,17 +147,30 @@ def _df_to_table(df, max_cols: int = 5) -> dict:
     return {'periods': periods, 'rows': rows}
 
 
+def _format_record_cell(raw):
+    cleaned = _clean_num(raw)
+    if cleaned is not None:
+        return cleaned
+    if raw is None or isinstance(raw, (int, float)):
+        return None
+    s = str(raw)
+    return s[:-9] if s.endswith(' 00:00:00') else s
+
+
 def _df_to_records(df, limit: int = 12) -> list[dict]:
     """Convert a DataFrame (e.g. estimates/recommendations) to JSON-safe dicts."""
     if df is None or getattr(df, 'empty', True):
         return []
+    head = df.head(limit)
+    include_period = not all(isinstance(i, int) for i in head.index)
     records = []
-    for idx, row in df.head(limit).iterrows():
-        entry = {'period': _format_col_label(idx)}
+    for idx, row in head.iterrows():
+        entry = {'period': _format_col_label(idx)} if include_period else {}
         for col in df.columns:
-            raw = row[col]
-            cleaned = _clean_num(raw)
-            entry[str(col)] = cleaned if cleaned is not None else (None if raw is None else str(raw))
+            col_name = str(col)
+            if col_name == 'URL' and not row[col]:
+                continue
+            entry[col_name] = _format_record_cell(row[col])
         records.append(entry)
     return records
 
@@ -171,31 +196,43 @@ def _extract_next_earnings_date(cal) -> str | None:
     return None
 
 
+def _compact_nested_news(c: dict) -> dict:
+    provider = c.get('provider')
+    canon = c.get('canonicalUrl')
+    click = c.get('clickThroughUrl')
+    url = (canon.get('url') if isinstance(canon, dict) else None) or (
+        click.get('url') if isinstance(click, dict) else None
+    )
+    entry = {
+        'title': c.get('title'),
+        'summary': c.get('summary'),
+        'pubDate': c.get('pubDate'),
+        'provider': provider.get('displayName') if isinstance(provider, dict) else provider,
+        'url': url,
+    }
+    return {k: v for k, v in entry.items() if v is not None}
+
+
+def _compact_news_item(item):
+    if isinstance(item, dict) and isinstance(item.get('content'), dict):
+        return _compact_nested_news(item['content'])
+    if isinstance(item, dict) and 'title' in item and 'link' in item:
+        entry = {
+            'title': item.get('title'),
+            'summary': item.get('summary') or None,
+            'pubDate': _format_epoch(item.get('providerPublishTime'), '%Y-%m-%dT%H:%M:%SZ'),
+            'provider': item.get('publisher'),
+            'url': item.get('link'),
+        }
+        return {k: v for k, v in entry.items() if v is not None}
+    return item
+
+
 def compact_news(items) -> list:
-    """Shrink nested yfinance news payloads while keeping simple shapes intact."""
+    """Shrink nested Ticker.news and flat Search.news payloads while keeping simple shapes."""
     if not isinstance(items, list):
         return [] if items is None else items
-    compacted = []
-    for item in items[:10]:
-        if isinstance(item, dict) and isinstance(item.get('content'), dict):
-            c = item['content']
-            provider = c.get('provider')
-            canon = c.get('canonicalUrl')
-            click = c.get('clickThroughUrl')
-            url = (canon.get('url') if isinstance(canon, dict) else None) or (
-                click.get('url') if isinstance(click, dict) else None
-            )
-            entry = {
-                'title': c.get('title'),
-                'summary': c.get('summary'),
-                'pubDate': c.get('pubDate'),
-                'provider': provider.get('displayName') if isinstance(provider, dict) else provider,
-                'url': url,
-            }
-            compacted.append({k: v for k, v in entry.items() if v is not None})
-        else:
-            compacted.append(item)
-    return compacted
+    return [_compact_news_item(item) for item in items[:10]]
 
 
 @ttl_cached(maxsize=256, ttl=5 * _MINUTE, normalize_upper=False)
@@ -234,14 +271,13 @@ def get_stock_overview(ticker: str) -> dict | None:
         return None
     if not isinstance(info, dict):
         return None
-    price = _clean_num(
-        info.get('currentPrice') or info.get('regularMarketPrice') or info.get('previousClose')
-    )
+    price = _clean_num(info.get('currentPrice'))
+    if price is None:
+        price = _clean_num(info.get('regularMarketPrice'))
     if price is None:
         return None
     prev = _clean_num(info.get('regularMarketPreviousClose') or info.get('previousClose'))
     change, pct = _compute_change(info, price, prev)
-    ex_div = info.get('exDividendDate')
     return {
         'symbol': info.get('symbol') or ticker,
         'name': info.get('longName') or info.get('shortName') or ticker,
@@ -292,7 +328,7 @@ def get_stock_overview(ticker: str) -> dict | None:
         'dividendRate': _clean_num(info.get('dividendRate')),
         'dividendYield': _clean_num(info.get('dividendYield')),
         'payoutRatio': _clean_num(info.get('payoutRatio')),
-        'exDividendDate': str(ex_div) if ex_div is not None else None,
+        'exDividendDate': _format_epoch(info.get('exDividendDate')),
         'targetLowPrice': _clean_num(info.get('targetLowPrice')),
         'targetMeanPrice': _clean_num(info.get('targetMeanPrice')),
         'targetMedianPrice': _clean_num(info.get('targetMedianPrice')),
@@ -303,13 +339,41 @@ def get_stock_overview(ticker: str) -> dict | None:
     }
 
 
+def fetch_history(ticker: str, *, interval: str = '1d', **window):
+    """Repair a missing final daily bar only from a matching regular session."""
+    instrument = yf.Ticker(ticker)
+    hist = instrument.history(interval=interval, **window)
+    if interval != '1d' or hist is None or hist.empty or _clean_num(hist['Close'].iloc[-1]) is not None:
+        return hist
+
+    # Yahoo sometimes supplies volume but no adjusted OHLC for today's session.
+    # Never substitute today's quote for an older gap or an intraday candle.
+    try:
+        last = hist.index[-1]
+        info = instrument.info
+        if last.tzinfo is None or datetime.fromtimestamp(info['regularMarketTime'], last.tzinfo).date() != last.date():
+            return hist
+        if _clean_num(info.get('regularMarketPrice')) is None:
+            return hist
+        hist = hist.copy()
+        for column, field in [('Close', 'Price'), ('Open', 'Open'), ('High', 'DayHigh'), ('Low', 'DayLow')]:
+            value = _clean_num(info.get('regularMarket' + field))
+            if value is not None and column in hist and _clean_num(hist.at[last, column]) is None:
+                hist.at[last, column] = value
+    except Exception as e:
+        log.warning('Could not recover final daily bar for %s: %s', ticker, e)
+    return hist
+
+
 @ttl_cached(maxsize=256, ttl=3 * _MINUTE)
-def get_price_chart(ticker: str, range_key: str = '3m') -> list[dict]:
+def get_price_chart(ticker: str, range_key: str = '3m', *, daily: bool = False) -> list[dict]:
     """Return OHLCV chart points for a predefined time window."""
     period, interval = CHART_RANGES.get(range_key, CHART_RANGES['3m'])
-    intraday = range_key in ('1d', '1w')
+    if daily:
+        interval = '1d'
+    intraday = interval.endswith('m')
     try:
-        hist = yf.Ticker(ticker).history(period=period, interval=interval)
+        hist = fetch_history(ticker, period=period, interval=interval)
     except Exception as e:
         log.warning('get_price_chart failed for %s (%s): %s', ticker, range_key, e)
         return []
@@ -407,14 +471,44 @@ def get_dividends_history(ticker: str) -> dict:
     }
 
 
+def _company_news(ticker: str) -> list:
+    """Find news tagged to another listing of the same company."""
+    name = (get_stock_overview(ticker) or {}).get('name')
+    if not name or name == ticker:
+        return []
+    search = yf.Search(name.removesuffix(' Limited'), max_results=5, news_count=10)
+    symbols = {ticker}
+    for quote in search.quotes or []:
+        if quote.get('longname') == name and quote.get('symbol'):
+            symbols.add(quote['symbol'])
+    return compact_news([
+        item for item in search.news or []
+        if isinstance(item, dict) and symbols.intersection(item.get('relatedTickers') or [])
+    ])
+
+
 @ttl_cached(maxsize=256, ttl=15 * _MINUTE)
 def get_stock_news_list(ticker: str) -> list:
-    """Return compacted recent news items for REST endpoints."""
+    """Return compacted recent news items, falling back to yf.Search when Ticker.news fails."""
     try:
-        return compact_news(yf.Ticker(ticker).news)
+        raw = yf.Ticker(ticker).news
+        if isinstance(raw, list) and raw:
+            return compact_news(raw)
     except Exception as e:
-        log.warning('get_stock_news_list failed for %s: %s', ticker, e)
-        return []
+        log.debug('Ticker.news failed for %s (%s); falling back to yf.Search', ticker, e)
+    try:
+        search_res = yf.Search(ticker, max_results=1, news_count=10)
+        raw = getattr(search_res, 'news', None)
+        if isinstance(raw, list) and raw:
+            return compact_news(raw)
+    except Exception as e:
+        log.warning('News search failed for %s: %s', ticker, e)
+    if '.' in ticker:
+        try:
+            return _company_news(ticker)
+        except Exception as e:
+            log.warning('Company news search failed for %s: %s', ticker, e)
+    return []
 
 
 def _normalize_screener_quote(q: dict) -> dict:
@@ -448,7 +542,7 @@ def _build_screener_query(
         clauses.append(yf.EquityQuery('lt', ['peratio.lasttwelvemonths', max_pe]))
     if min_change is not None:
         clauses.append(yf.EquityQuery('gt', ['percentchange', min_change]))
-    return yf.EquityQuery('and', clauses)
+    return clauses[0] if len(clauses) == 1 else yf.EquityQuery('and', clauses)
 
 
 @ttl_cached(maxsize=64, ttl=3 * _MINUTE, normalize_upper=False)
@@ -467,9 +561,9 @@ def get_screener_results(
             resp = yf.screen(preset, count=count)
         else:
             query = _build_screener_query(sector, min_cap, max_pe, min_change)
-            resp = yf.screen(query, count=count, sortField='intradaymarketcap', sortAsc=False)
+            resp = yf.screen(query, size=count, sortField='intradaymarketcap', sortAsc=False)
         quotes = resp.get('quotes', []) if isinstance(resp, dict) else []
-        return [_normalize_screener_quote(q) for q in quotes if q.get('symbol')]
+        return [_normalize_screener_quote(q) for q in quotes if q.get('symbol')][:count]
     except Exception as e:
         log.warning('get_screener_results failed (preset=%s): %s', preset, e)
         return []
@@ -558,7 +652,11 @@ def _build_historical_rows(points: list[dict]) -> tuple[list[dict], list[float],
 
 def get_historical_stats(ticker: str, range_key: str = '3m') -> dict:
     """Return period price statistics (up/down days, turnover) and OHLCV rows."""
-    points = get_price_chart(ticker, range_key)
+    # The chart downsamples five years to weeks, but these stats count days.
+    if CHART_RANGES.get(range_key, (None, '1d'))[1] == '1d':
+        points = get_price_chart(ticker, range_key)
+    else:
+        points = get_price_chart(ticker, range_key, daily=True)
     if not points:
         return {'ticker': ticker, 'range': range_key, 'stats': None, 'rows': []}
     rows, changes, turnovers = _build_historical_rows(points)

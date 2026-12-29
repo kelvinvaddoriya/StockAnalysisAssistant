@@ -75,10 +75,6 @@ def _sanitize_balance_sheet(obj):
     return out
 
 
-def _compact_news(items):
-    return market_data.compact_news(items)
-
-
 _TICKER_HELP = (
     'Use the Yahoo Finance ticker convention: US-listed stocks use the plain '
     'symbol (AAPL, MSFT). Non-US listings require an exchange suffix — examples: '
@@ -95,27 +91,32 @@ _TICKER_HELP = (
 @_ttl_cached(maxsize=256, ttl=_MINUTE)
 def get_stock_price(ticker: str):
     try:
-        hist = yf.Ticker(ticker).history(period='5d')
-        if hist.empty:
+        hist = market_data.fetch_history(ticker, period='5d')
+        price = None if hist.empty else market_data._clean_num(hist['Close'].iloc[-1])
+        if price is None:
             return (
                 f'No data for ticker "{ticker}". If this is a non-US stock, '
                 'retry with the exchange suffix (e.g. .NS, .L, .T, .HK).'
             )
-        return float(hist['Close'].iloc[-1])
+        return price
     except Exception as e:
         log.warning('get_stock_price failed for %s: %s', ticker, e)
         return f'No data for ticker "{ticker}" (market data lookup failed).'
 
 
 @tool('get_historical_stock_price',
-      description='Returns the closing price history between two ISO dates (YYYY-MM-DD). ' + _TICKER_HELP)
+      description='Returns closing prices from start_date inclusive to end_date exclusive (YYYY-MM-DD). ' + _TICKER_HELP)
 @_ttl_cached(maxsize=256, ttl=_HOUR)
 def get_historical_stock_price(ticker: str, start_date: str, end_date: str):
     try:
-        hist = yf.Ticker(ticker).history(start=start_date, end=end_date)
-        if hist.empty:
+        hist = market_data.fetch_history(ticker, start=start_date, end=end_date)
+        prices = {
+            day.strftime('%Y-%m-%d'): price for day, close in hist['Close'].items()
+            if (price := market_data._clean_num(close)) is not None
+        }
+        if not prices:
             return f'No data for ticker "{ticker}" between {start_date} and {end_date}. If non-US, retry with exchange suffix.'
-        return hist['Close'].to_dict()
+        return prices
     except Exception as e:
         log.warning('get_historical_stock_price failed for %s: %s', ticker, e)
         return f'No data for ticker "{ticker}" between {start_date} and {end_date} (market data lookup failed).'
@@ -137,16 +138,12 @@ def get_balance_sheet(ticker: str):
 
 @tool('get_stock_news',
       description='Returns recent news articles for a ticker symbol. ' + _TICKER_HELP)
-@_ttl_cached(maxsize=256, ttl=15 * _MINUTE)
 def get_stock_news(ticker: str):
-    try:
-        news = yf.Ticker(ticker).news
-        if not news:
-            return f'No news for "{ticker}". If non-US, retry with exchange suffix.'
-        return _compact_news(news)
-    except Exception as e:
-        log.warning('get_stock_news failed for %s: %s', ticker, e)
-        return f'No news for "{ticker}" (market data lookup failed).'
+    ticker = ticker.strip().upper()
+    news = market_data.get_stock_news_list(ticker)
+    if news:
+        return news
+    return f'No news for "{ticker}". If non-US, retry with exchange suffix.'
 
 
 @tool('get_company_overview',
