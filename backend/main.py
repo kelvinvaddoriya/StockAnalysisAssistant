@@ -103,6 +103,7 @@ _db_url = os.getenv('DATABASE_URL', '')
 if _db_url:
     from psycopg_pool import ConnectionPool
     from langgraph.checkpoint.postgres import PostgresSaver
+    from watchlist_schema import ensure_watchlist
 
     # Supabase's pooler runs pgbouncer in transaction mode, which cannot hold
     # server-side prepared statements across checkouts — hence prepare_threshold=0.
@@ -128,6 +129,8 @@ if _db_url:
     with _pool.connection() as _conn:
         for _t in ('checkpoint_migrations', 'checkpoints', 'checkpoint_blobs', 'checkpoint_writes'):
             _conn.execute(f'ALTER TABLE IF EXISTS public.{_t} ENABLE ROW LEVEL SECURITY')
+        if db is not None and ensure_watchlist(_conn):
+            log.info('Watchlist migration committed with RLS, four policies and service_role access')
     log.info('Checkpointer: Postgres')
 
     # Render sends SIGTERM on every spin-down and redeploy; uvicorn exits cleanly
@@ -351,17 +354,18 @@ def health(deep: int = 0):
 
     status = {'db': False, 'tables': []}
     if db:
-        try:
-            db.table('chats').select('id').limit(1).execute()
-            status['db'] = True
-            status['tables'].append('chats')
-        except Exception as e:
-            log.error('Health check (chats) failed: %s', e)
-        try:
-            db.table('messages').select('id').limit(1).execute()
-            status['tables'].append('messages')
-        except Exception as e:
-            log.error('Health check (messages) failed: %s', e)
+        checks = {
+            'chats': 'id',
+            'messages': 'id',
+            'watchlist': 'user_id,ticker,notes,created_at',
+        }
+        for table, columns in checks.items():
+            try:
+                db.table(table).select(columns).limit(0).execute()
+                status['tables'].append(table)
+            except Exception:
+                log.error('Health check failed for %s', table)
+        status['db'] = len(status['tables']) == len(checks)
     return status
 
 

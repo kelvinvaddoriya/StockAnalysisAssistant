@@ -51,6 +51,24 @@ class TestHealth:
         data = client.get('/api/health?deep=1').json()
         assert data['tables'] == []
 
+    def test_deep_probe_checks_watchlist_columns_without_reading_rows(self, client, monkeypatch):
+        db = MagicMock()
+        monkeypatch.setattr('main.db', db)
+        assert client.get('/api/health?deep=1').json() == {
+            'db': True, 'tables': ['chats', 'messages', 'watchlist'],
+        }
+        db.table.assert_called_with('watchlist')
+        db.table.return_value.select.assert_called_with('user_id,ticker,notes,created_at')
+        db.table.return_value.select.return_value.limit.assert_called_with(0)
+
+    def test_missing_watchlist_marks_deep_probe_unhealthy(self, client, monkeypatch):
+        db = MagicMock()
+        db.table.side_effect = [MagicMock(), MagicMock(), RuntimeError('missing table')]
+        monkeypatch.setattr('main.db', db)
+        assert client.get('/api/health?deep=1').json() == {
+            'db': False, 'tables': ['chats', 'messages'],
+        }
+
 
 # ── /api/chats ────────────────────────────────────────────────────────────────
 

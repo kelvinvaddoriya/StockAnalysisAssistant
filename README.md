@@ -238,6 +238,12 @@ Push to `main` — Render and Vercel both auto-deploy from their own Git integra
 | Frontend | Vercel (Hobby, root dir `frontend/`) | Vercel dashboard |
 | Auth + DB | Supabase | `supabase/migrations/` |
 
+When both Supabase and `DATABASE_URL` are configured, point them at the same project.
+On startup the backend runs `supabase/migrations/20261208000000_create_watchlist.sql`
+in a transaction if `public.watchlist` is missing. It skips existing tables and
+doesn't update the Supabase CLI migration history. Check `GET /api/health?deep=1`
+for `db: true` and all three tables (`chats`, `messages`, `watchlist`).
+
 GitHub Actions ([`python-app.yml`](.github/workflows/python-app.yml)) runs flake8 + pytest on `backend/` and vitest on `frontend/` for every push and PR to `main`. It has no deploy rights. The frontend build is not duplicated there — Vercel builds every push and is the gate for that.
 
 Two things worth knowing before you touch deployment: the free Render tier spins down after ~15 minutes idle, so the first request after a lull pays a 30–60s cold start — [`keep-warm.yml`](.github/workflows/keep-warm.yml) pings `/api/health` every 10 minutes to hold that off, which uses most of the 750 free instance-hours a month; and Vercel preview deployments get unique URLs that aren't in the backend's `ALLOWED_ORIGINS`, so they'll fail CORS. See [`docs/ARCHITECTURE.md` §6–§7](docs/ARCHITECTURE.md).
