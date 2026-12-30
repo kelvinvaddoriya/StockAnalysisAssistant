@@ -45,6 +45,13 @@ fundamentals blank. A temporary outage returns HTTP 503 for the overview.
 Use `/api/health?market=1` to check the fallback from the deployed server.
 It tests AAPL and reports only a boolean, cached for five minutes even on failure.
 
+For a billable deployment test, an operator can set `BOURSE_DESK_CHECK_AT`
+to the current Unix time in seconds immediately before a single-instance deploy.
+Each process starting within three minutes runs one synthetic AAPL question
+in the background without saving a chat or checkpoint. Clear the variable
+after deployment. Look for `Desk smoke check` in the logs for the streamed
+character count, C1 markup check and comparison against the overview price.
+
 Only synthesizer tokens reach the browser; specialist chatter and tool JSON are filtered out and surfaced as ephemeral "Analysing fundamentals…" status lines. Multi-turn context lives in a LangGraph checkpointer — Postgres-backed in production, in-memory locally.
 
 The frontend is a React 19 + TypeScript SPA (Vite) built around the [`@thesysai/genui-sdk`](https://www.thesys.dev/) `C1Chat` component. Auth and chat history are backed by Supabase.

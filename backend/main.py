@@ -597,5 +597,34 @@ def chat(request: RequestObject, background_tasks: BackgroundTasks, user: dict =
 app.include_router(create_market_router(require_user, lambda: db))
 
 
+def _check_desk_stream():
+    """Run a fixed synthetic turn without a user, DB writes or a checkpointer."""
+    from market_data import get_stock_overview
+    try:
+        question = 'What is the latest AAPL regular-session price in USD? Give just the symbol and price.'
+        quote = get_stock_overview('AAPL')
+        stream = build_desk_graph().stream(
+            {'query': question, 'messages': [HumanMessage(question)]}, stream_mode='messages',
+        )
+        answer = ''.join(_extract_synth_text(event) for event in stream)
+        numbers = re.findall(r'\b\d+(?:\.\d+)?\b', answer)
+        matched = bool(quote and any(abs(float(n) - quote['price']) < 0.005 for n in numbers))
+        log.info('Desk smoke check: characters=%d c1=%s price_match=%s',
+                 len(answer), '<content' in answer and 'thesys' in answer, matched)
+    except Exception as exc:
+        log.error('Desk smoke check failed (%s)', type(exc).__name__)
+
+
+def _start_desk_check():
+    # Explicit operator opt-in for one deployment. Ignore stale configuration
+    # on subsequent cold starts. Never run this billable test via an HTTP route.
+    requested = os.getenv('BOURSE_DESK_CHECK_AT', '')
+    if re.fullmatch(r'[0-9]{10}', requested) and 0 <= time.time() - int(requested) < 180:
+        threading.Thread(target=_check_desk_stream, daemon=True).start()
+
+
+_start_desk_check()
+
+
 if __name__ == '__main__':
     uvicorn.run(app, host='0.0.0.0', port=8888)

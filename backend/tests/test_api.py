@@ -31,6 +31,37 @@ def client():
 
 # ── /api/health ───────────────────────────────────────────────────────────────
 
+def test_desk_smoke_requires_fresh_operator_opt_in(monkeypatch):
+    import main
+    thread = MagicMock()
+    monkeypatch.setattr(main.threading, 'Thread', thread)
+    monkeypatch.setattr(main.time, 'time', lambda: 1800000000)
+    for value in ('', 'true', '1799999820', '1800000100'):
+        monkeypatch.setenv('BOURSE_DESK_CHECK_AT', value)
+        main._start_desk_check()
+    thread.assert_not_called()
+    monkeypatch.setenv('BOURSE_DESK_CHECK_AT', '1799999940')
+    main._start_desk_check()
+    thread.assert_called_once_with(target=main._check_desk_stream, daemon=True)
+    thread.return_value.start.assert_called_once()
+
+
+def test_desk_smoke_uses_isolated_graph_and_only_checks_synthesis(monkeypatch, caplog):
+    import main
+    factory = MagicMock()
+    monkeypatch.setattr(main, 'build_desk_graph', factory)
+    monkeypatch.setattr('market_data.get_stock_overview', lambda sym: {'price': 123.45})
+    factory.return_value.stream.return_value = [
+        (AIMessage('private note'), {'langgraph_node': 'market'}),
+        (AIMessage('<content thesys="true">AAPL $123.45</content>'), {'langgraph_node': 'synthesizer'}),
+    ]
+    with caplog.at_level('INFO'):
+        main._check_desk_stream()
+    factory.assert_called_once_with()
+    assert 'c1=True price_match=True' in caplog.text
+    assert 'private note' not in caplog.text and '123.45' not in caplog.text
+
+
 class TestHealth:
     def test_optional_quote_probe_caches_outage_and_accepts_no_symbol(self, client, monkeypatch):
         import market_data
