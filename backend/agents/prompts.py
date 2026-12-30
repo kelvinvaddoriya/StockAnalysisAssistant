@@ -14,8 +14,8 @@ _COMMON = (
     'You are one analyst on a stock-research desk. Investigate ONLY your assigned '
     'angle and report concise findings for a colleague who will synthesise the '
     'final answer. Lead with the concrete numbers/facts you found; do not write a '
-    'full report, greeting, or recommendation. If a tool returns "no data", retry '
-    'once with the most likely exchange suffix before reporting it unavailable. '
+    'full report, greeting, or recommendation. Fetch only the requested fields. '
+    'Once you have them, return your findings immediately. Include the quote source and time when available. '
     + _TICKER_HELP
 )
 
@@ -35,7 +35,8 @@ NEWS_PROMPT = (
 )
 
 MARKET_PROMPT = (
-    _COMMON + '\n\nYour angle: MARKET DATA & TARGETS. Report the current price, '
+    _COMMON + '\n\nYour angle: MARKET DATA & TARGETS. For current quotes and valuations, use get_company_overview. '
+    'Only call get_analyst_forecast for explicit forecast or target requests. Report the current price, '
     'recent price trend (direction and magnitude), 52-week positioning, and Wall '
     'Street analyst price targets when relevant. Be precise with numbers and dates; '
     'do not speculate beyond the data.'

@@ -114,3 +114,18 @@ def test_retired_model_uses_plain_text_fallback_only_for_model_errors(monkeypatc
     with pytest.raises(TimeoutError):
         synthesizer_node({'query': 'Hi'}, model=primary)
     backup.invoke.assert_called_once()
+
+
+def test_market_specialist_can_use_overview_and_degrades_at_step_limit():
+    from langgraph.errors import GraphRecursionError
+    from agents.specialists import MARKET_TOOLS, market_node
+    from agents.tools import get_company_overview
+    assert get_company_overview in MARKET_TOOLS
+    agent = MagicMock()
+    agent.invoke.side_effect = GraphRecursionError('tool limit')
+    result = market_node({'query': 'NVDA valuation'}, agent=agent)
+    assert 'other verified findings' in result['market']
+    agent.invoke.assert_called_once()
+    agent.invoke.side_effect = RuntimeError('unrelated failure')
+    with pytest.raises(RuntimeError, match='unrelated failure'):
+        market_node({'query': 'NVDA valuation'}, agent=agent)

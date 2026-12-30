@@ -5,7 +5,7 @@ Single source of truth for the four tools the desk shares.
 
 Contract: never raise on user input or transient Yahoo errors. On missing data
 or errors, return a human-readable "no data" string so the calling agent can
-recover (e.g. retry with a suffix).
+report unavailable fields without guessing another listing.
 
 Every call is TTL-cached. Up to three specialists fan out in parallel per
 question and routinely ask for the same ticker, so without this Yahoo gets hit
@@ -81,8 +81,8 @@ _TICKER_HELP = (
     'India NSE ".NS" (RELIANCE.NS, TCS.NS), India BSE ".BO", London ".L" '
     '(BARC.L), Tokyo ".T" (7203.T), Hong Kong ".HK" (0700.HK), Frankfurt ".DE" '
     '(SAP.DE), Paris ".PA", Toronto ".TO", Australia ".AX". '
-    'If a call returns "no data", retry once with the most likely exchange suffix '
-    'based on the company\'s primary listing.'
+    'Choose the correct listing before calling a tool. Never change exchanges to work '
+    'around missing data or throttling. Stop after a failed lookup and report the gap.'
 )
 
 
@@ -90,6 +90,9 @@ _TICKER_HELP = (
       description='Returns the current closing price for a ticker symbol. ' + _TICKER_HELP)
 @_ttl_cached(maxsize=256, ttl=_MINUTE)
 def get_stock_price(ticker: str):
+    if market_data.yahoo_profiles_paused():
+        overview = market_data.get_stock_overview(ticker)
+        return overview['price'] if overview else f'No data for ticker "{ticker}".'
     try:
         hist = market_data.fetch_history(ticker, period='5d')
         if not hist.empty:
@@ -103,7 +106,7 @@ def get_stock_price(ticker: str):
     overview = market_data.get_stock_overview(ticker)
     if overview:
         return overview['price']
-    return f'No data for ticker "{ticker}". If non-US, retry with the exchange suffix.'
+    return f'No data for ticker "{ticker}".'
 
 
 @tool('get_historical_stock_price',
@@ -117,7 +120,7 @@ def get_historical_stock_price(ticker: str, start_date: str, end_date: str):
             if (price := market_data._clean_num(close)) is not None
         }
         if not prices:
-            return f'No data for ticker "{ticker}" between {start_date} and {end_date}. If non-US, retry with exchange suffix.'
+            return f'No data for ticker "{ticker}" between {start_date} and {end_date}.'
         return prices
     except Exception as e:
         log.warning('get_historical_stock_price failed for %s: %s', ticker, e)
@@ -131,7 +134,7 @@ def get_balance_sheet(ticker: str):
     try:
         bs = yf.Ticker(ticker).balance_sheet
         if bs.empty:
-            return f'No balance sheet data for "{ticker}". If non-US, retry with exchange suffix.'
+            return f'No balance sheet data for "{ticker}".'
         return _sanitize_balance_sheet(bs.to_dict())
     except Exception as e:
         log.warning('get_balance_sheet failed for %s: %s', ticker, e)
@@ -145,7 +148,7 @@ def get_stock_news(ticker: str):
     news = market_data.get_stock_news_list(ticker)
     if news:
         return news
-    return f'No news for "{ticker}". If non-US, retry with exchange suffix.'
+    return f'No news for "{ticker}".'
 
 
 @tool('get_company_overview',
@@ -156,7 +159,7 @@ def get_company_overview(ticker: str):
         sym = ticker.strip().upper()
         data = market_data.get_stock_overview(sym)
         if not data:
-            return f'No overview data for "{sym}". If non-US, retry with exchange suffix.'
+            return f'No overview data for "{sym}".'
         return {k: v for k, v in data.items() if k != 'summary' and v is not None}
     except Exception as e:
         log.warning('get_company_overview failed for %s: %s', ticker, e)
@@ -171,7 +174,7 @@ def get_income_statement(ticker: str):
         sym = ticker.strip().upper()
         table = (market_data.get_financial_statements(sym, 'annual') or {}).get('income') or {}
         if not table.get('rows'):
-            return f'No income statement data for "{sym}". If non-US, retry with exchange suffix.'
+            return f'No income statement data for "{sym}".'
         return table
     except Exception as e:
         log.warning('get_income_statement failed for %s: %s', ticker, e)
@@ -185,7 +188,7 @@ def get_cash_flow(ticker: str):
         sym = ticker.strip().upper()
         table = (market_data.get_financial_statements(sym, 'annual') or {}).get('cashflow') or {}
         if not table.get('rows'):
-            return f'No cash flow data for "{sym}". If non-US, retry with exchange suffix.'
+            return f'No cash flow data for "{sym}".'
         return table
     except Exception as e:
         log.warning('get_cash_flow failed for %s: %s', ticker, e)
@@ -201,7 +204,7 @@ def get_analyst_forecast(ticker: str):
         data = market_data.get_analyst_forecast(sym)
         if not data or (not data.get('priceTargets') and not data.get('recommendations')
                         and not data.get('earningsEstimate')):
-            return f'No analyst forecast data for "{sym}". If non-US, retry with exchange suffix.'
+            return f'No analyst forecast data for "{sym}". Do not retry. Use available quote data.'
         return data
     except Exception as e:
         log.warning('get_analyst_forecast failed for %s: %s', ticker, e)
@@ -216,7 +219,7 @@ def get_dividends(ticker: str):
         sym = ticker.strip().upper()
         data = market_data.get_dividends_history(sym)
         if not data or (data.get('dividendRate') is None and not data.get('history')):
-            return f'No dividend data for "{sym}". If non-US, retry with exchange suffix.'
+            return f'No dividend data for "{sym}".'
         return data
     except Exception as e:
         log.warning('get_dividends failed for %s: %s', ticker, e)
@@ -234,7 +237,7 @@ def get_insider_and_holders(ticker: str):
             data.get(k) for k in ('majorHolders', 'institutionalHolders', 'insiderTransactions', 'upgradesDowngrades')
         )
         if not has_any:
-            return f'No holder or insider data for "{sym}". If non-US, retry with exchange suffix.'
+            return f'No holder or insider data for "{sym}".'
         return data
     except Exception as e:
         log.warning('get_insider_and_holders failed for %s: %s', ticker, e)

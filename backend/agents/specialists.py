@@ -9,7 +9,10 @@ the graph nodes (step 4 wires them under the supervisor): they read
 The agent is injectable so tests can pass a fake instead of hitting an LLM, and
 so the graph can build each agent once and reuse it across turns.
 """
+import logging
+
 from langchain.agents import create_agent
+from langgraph.errors import GraphRecursionError
 from langchain_core.messages import HumanMessage
 
 from .models import make_specialist_model
@@ -42,7 +45,7 @@ FUNDAMENTALS_TOOLS = [
     get_historical_stock_price,
 ]
 NEWS_TOOLS = [get_stock_news, get_analyst_forecast, get_insider_and_holders]
-MARKET_TOOLS = [get_stock_price, get_historical_stock_price, get_analyst_forecast]
+MARKET_TOOLS = [get_company_overview, get_stock_price, get_historical_stock_price, get_analyst_forecast]
 
 
 def make_specialist(prompt: str, tools: list, model=None):
@@ -57,7 +60,12 @@ def _run(agent, state) -> str:
     resolve follow-ups like "what about its debt?" against prior turns."""
     history = compact_history(state.get('messages'))
     msgs = history if history else [HumanMessage(state['query'])]
-    result = agent.invoke({'messages': msgs}, config={'recursion_limit': 10})
+    try:
+        result = agent.invoke({'messages': msgs}, config={'recursion_limit': 10})
+    except GraphRecursionError:
+        # Keep the other specialists' verified findings available to the synthesizer.
+        logging.getLogger(__name__).warning('Specialist stopped at the tool-call limit')
+        return 'This specialist could not complete its lookup. Use only other verified findings.'
     return result['messages'][-1].content
 
 

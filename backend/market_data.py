@@ -272,7 +272,7 @@ def search_tickers(query: str, limit: int = 8) -> list[dict]:
 
 
 class _YahooProfiles:
-    """One bounded queue for Yahoo's multi-request .info endpoint per worker."""
+    """One bounded queue for Yahoo's quote-summary profiles and forecasts per worker."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -284,9 +284,7 @@ class _YahooProfiles:
             self.delay = 0
             self.empty_responses = TTLCache(maxsize=2, ttl=60)
 
-    def fetch(self, ticker):
-        import yfinance as yf
-
+    def fetch(self, ticker, load):
         # A slow profile must not stall the rest of the watchlist. After a
         # cooldown only the lock holder probes Yahoo before the queue resumes.
         if not self.lock.acquire(timeout=2):
@@ -295,7 +293,7 @@ class _YahooProfiles:
             if monotonic() < self.retry_at:
                 return None
             try:
-                info = yf.Ticker(ticker).info
+                info = load(ticker)
             except Exception as exc:
                 status = getattr(getattr(exc, 'response', None), 'status_code', None)
                 message = str(exc).lower()
@@ -311,11 +309,9 @@ class _YahooProfiles:
                     self.retry_at = monotonic() + self.delay
                     log.warning('Yahoo profiles paused for %ds (%s)', self.delay, type(exc).__name__)
                 else:
-                    log.info('Full profile unavailable for %s (%s)', ticker, type(exc).__name__)
+                    log.info('Yahoo summary unavailable for %s (%s)', ticker, type(exc).__name__)
                 return None
-            if isinstance(info, dict) and any(
-                (_clean_num(info.get(key)) or 0) > 0 for key in ('currentPrice', 'regularMarketPrice')
-            ):
+            if info:
                 self.delay = 0
                 self.empty_responses.clear()
                 return info
@@ -341,6 +337,21 @@ _PROFILE_FIELDS = """
 """.split()
 
 
+def yahoo_profiles_paused():
+    return monotonic() < _profiles.retry_at
+
+
+def _load_profile(ticker):
+    import yfinance as yf
+
+    info = yf.Ticker(ticker).info
+    if isinstance(info, dict) and any(
+        (_clean_num(info.get(key)) or 0) > 0 for key in ('currentPrice', 'regularMarketPrice')
+    ):
+        return info
+    return None
+
+
 @ttl_cached(maxsize=256, ttl=2 * _MINUTE)
 def _quote_info(ticker: str) -> dict | None:
     with _fundamentals_lock:
@@ -354,7 +365,7 @@ def _quote_info(ticker: str) -> dict | None:
         except QuoteUnavailable as exc:
             outage = exc
 
-    info = _profiles.fetch(ticker)
+    info = _profiles.fetch(ticker, _load_profile)
     if info:
         with _fundamentals_lock:
             _fundamentals[ticker] = {k: info[k] for k in _PROFILE_FIELDS if k in info}
@@ -364,10 +375,7 @@ def _quote_info(ticker: str) -> dict | None:
     if saved is not None:
         return None  # The fresh quote lookup already confirmed a missing symbol.
 
-    if monotonic() < _profiles.retry_at:
-        info = fallback_quote(ticker, prefer_cnbc=True)
-    else:
-        info = fallback_quote(ticker)
+    info = fallback_quote(ticker, prefer_cnbc=yahoo_profiles_paused())
     if info:
         log.info('Quote fallback succeeded for %s via %s', ticker, info['quoteSource'])
     return info
@@ -559,35 +567,33 @@ def get_financial_statements(ticker: str, period: str = 'annual') -> dict:
         return {'ticker': ticker, 'period': period, 'income': empty, 'balance': empty, 'cashflow': empty}
 
 
-@ttl_cached(maxsize=256, ttl=6 * _HOUR)
-def get_analyst_forecast(ticker: str) -> dict:
-    """Return analyst price targets, consensus recommendations, and EPS/revenue estimates."""
+def _load_forecast(ticker):
     import yfinance as yf
 
-    try:
-        t = yf.Ticker(ticker)
-        targets = t.analyst_price_targets if isinstance(t.analyst_price_targets, dict) else {}
-        clean_targets = {str(k): _clean_num(v) for k, v in targets.items()}
-        return {
-            'ticker': ticker,
-            'priceTargets': clean_targets,
-            'recommendations': _df_to_records(t.recommendations_summary, limit=4),
-            'earningsEstimate': _df_to_records(t.earnings_estimate, limit=4),
-            'revenueEstimate': _df_to_records(t.revenue_estimate, limit=4),
-            'earningsHistory': _df_to_records(t.earnings_history, limit=8),
-            'nextEarningsDate': _extract_next_earnings_date(t.calendar),
-        }
-    except Exception as e:
-        log.warning('get_analyst_forecast failed for %s: %s', ticker, e)
-        return {
-            'ticker': ticker,
-            'priceTargets': {},
-            'recommendations': [],
-            'earningsEstimate': [],
-            'revenueEstimate': [],
-            'earningsHistory': [],
-            'nextEarningsDate': None,
-        }
+    t = yf.Ticker(ticker)
+    targets = t.analyst_price_targets
+    return {
+        'ticker': ticker,
+        'priceTargets': {str(k): _clean_num(v) for k, v in targets.items()} if isinstance(targets, dict) else {},
+        'recommendations': _df_to_records(t.recommendations_summary, limit=4),
+        'earningsEstimate': _df_to_records(t.earnings_estimate, limit=4),
+        'revenueEstimate': _df_to_records(t.revenue_estimate, limit=4),
+        'earningsHistory': _df_to_records(t.earnings_history, limit=8),
+        'nextEarningsDate': _extract_next_earnings_date(t.calendar),
+    }
+
+
+@ttl_cached(maxsize=256, ttl=6 * _HOUR)
+def _cached_forecast(ticker):
+    return _profiles.fetch(ticker, _load_forecast)
+
+
+def get_analyst_forecast(ticker: str) -> dict:
+    """Keep the REST shape without caching a temporary failure for six hours."""
+    return _cached_forecast(ticker) or {
+        'ticker': ticker.strip().upper(), 'priceTargets': {}, 'recommendations': [],
+        'earningsEstimate': [], 'revenueEstimate': [], 'earningsHistory': [], 'nextEarningsDate': None,
+    }
 
 
 @ttl_cached(maxsize=256, ttl=24 * _HOUR)

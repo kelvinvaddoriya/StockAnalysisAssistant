@@ -55,6 +55,9 @@ sys.modules.setdefault('langchain_openai',                MagicMock())
 sys.modules.setdefault('langgraph',                       MagicMock())
 sys.modules.setdefault('langgraph.checkpoint',            MagicMock())
 sys.modules.setdefault('langgraph.checkpoint.memory',     MagicMock())
+_lg_errors = MagicMock()
+_lg_errors.GraphRecursionError = type('GraphRecursionError', (RecursionError,), {})
+sys.modules.setdefault('langgraph.errors',                _lg_errors)
 sys.modules.setdefault('langgraph.graph',                 MagicMock())
 
 # agents.state does `Annotated[list, add_messages]` at class-definition time, so

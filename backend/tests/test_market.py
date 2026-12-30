@@ -555,3 +555,26 @@ def test_profile_cache_never_reuses_old_price_or_session(monkeypatch):
     market_data._quote_info.cache_clear()
     with pytest.raises(QuoteUnavailable):
         market_data.lookup_stock_overview('AMD')
+
+
+def test_forecast_and_profile_share_backoff_without_caching_an_outage(monkeypatch):
+    from agents.tools import get_stock_price
+    clock = [0]
+    monkeypatch.setattr(market_data, 'monotonic', lambda: clock[0])
+    fetch = MagicMock(side_effect=[RuntimeError('429'), {'ticker': 'NVDA', 'priceTargets': {'mean': 125}}])
+    monkeypatch.setattr(market_data, '_load_forecast', fetch)
+    profile = MagicMock()
+    monkeypatch.setattr(market_data, '_load_profile', profile)
+    monkeypatch.setattr(market_data, 'fallback_quote', MagicMock(return_value={
+        'regularMarketPrice': 100, 'quoteSource': 'CNBC',
+    }))
+    get_stock_price.cache_clear()
+    assert 'Do not retry' in get_analyst_forecast('NVDA')
+    assert get_stock_price('NVDA') == 100
+    assert market_data.get_analyst_forecast('AMD')['priceTargets'] == {}
+    profile.assert_not_called()
+    fetch.assert_called_once_with('NVDA')
+    clock[0] = 301
+    assert get_analyst_forecast('NVDA')['priceTargets']['mean'] == 125
+    assert fetch.call_count == 2
+    get_stock_price.cache_clear()
