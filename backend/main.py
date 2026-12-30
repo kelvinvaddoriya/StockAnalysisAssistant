@@ -497,8 +497,7 @@ def _save_to_db(thread_id: str, user_id: str, user_content: str, assistant_conte
     # Decode any HTML entities the model may have streamed (e.g. &quot; → ")
     # but preserve the full thesys component JSON so C1ChatViewer can render it.
     clean = html.unescape(assistant_content).strip() if assistant_content else ''
-    log.info('Saving thread %s for user %s — user: %r… assistant: %d chars',
-             thread_id, user_id, user_content[:40], len(clean))
+    log.info('Saving thread %s — assistant response: %d characters', thread_id, len(clean))
 
     if not _ensure_chat_row(thread_id, user_id, user_content, ts):
         return
@@ -565,8 +564,7 @@ def chat(request: RequestObject, background_tasks: BackgroundTasks, user: dict =
 
     _check_chat_rate(user['id'])
 
-    log.info('Chat request — user=%s thread=%s  prompt=%r…',
-             user['id'], thread_id, user_content[:60])
+    log.info('Chat request received (%d characters)', len(user_content))
 
     config = {'configurable': {'thread_id': _checkpoint_thread_id(user['id'], thread_id)}}
     chunks: list[str] = []

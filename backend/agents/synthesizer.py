@@ -15,9 +15,11 @@ Quality gate (the "minimal" critic): rather than a separate critic node, the
 synthesis prompt makes the model cross-check figures across the notes and flag
 disagreements or gaps instead of silently papering over them.
 """
+import logging
+
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from .models import make_synthesizer_model
+from .models import make_specialist_model, make_synthesizer_model, synthesizer_model_id
 from .state import SPECIALISTS
 
 SYNTHESIZER_PROMPT = (
@@ -81,5 +83,19 @@ def synthesizer_node(state, *, model=None):
     """Merge findings → final C1 answer. Streams in step 5; returns `answer`
     and appends the answer to `messages` so the next turn has the context."""
     model = model or make_synthesizer_model()
-    result = model.invoke(build_synthesis_input(state))
+    messages = build_synthesis_input(state)
+    try:
+        result = model.invoke(messages)
+    except Exception as exc:
+        # A retired C1 deployment can report a 404 inside a streaming APIError.
+        # Only retry model-selection failures, never a partial network stream.
+        detail = str(exc).lower()
+        if 'model' not in detail or not any(s in detail for s in ('deprecated', 'not found', 'does not exist')):
+            raise
+        logging.getLogger(__name__).warning('C1 model unavailable, using desk text response')
+        messages[0] = SystemMessage(SYNTHESIZER_PROMPT + ' Reply in plain text without UI markup.')
+        result = make_specialist_model().invoke(messages)
+    else:
+        if result.content:
+            logging.getLogger(__name__).info('C1 synthesis completed with %s', synthesizer_model_id())
     return {'answer': result.content, 'messages': [AIMessage(result.content)]}

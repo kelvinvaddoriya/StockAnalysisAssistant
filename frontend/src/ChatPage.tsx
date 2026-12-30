@@ -397,21 +397,30 @@ export default function ChatPage({ user, onLogout }: Props) {
     return () => { active = false }
   }, [])
 
-  const addWatchlistTicker = useCallback(async (sym: string) => {
+  // The markets table, drawer and profile can all star the same ticker.
+  const pendingWrites = useRef(new Map<string, Promise<void>>())
+  const updateWatchlist = useCallback((sym: string, add: boolean) => {
     const clean = sym.trim().toUpperCase()
-    await addToWatchlist(clean)
-    setWatchlistTickers(prev => new Set(prev).add(clean))
-  }, [])
+    const pending = pendingWrites.current.get(clean)
+    if (pending) return pending
+    if (!clean || watchlistTickers.has(clean) === add) return Promise.resolve()
+    const write = (add ? addToWatchlist(clean) : removeFromWatchlist(clean))
+      .then(result => {
+        if (!result.ok) throw new Error('Watchlist is temporarily unavailable.')
+        setWatchlistTickers(prev => {
+          const next = new Set(prev)
+          if (add) next.add(clean)
+          else next.delete(clean)
+          return next
+        })
+      })
+      .finally(() => pendingWrites.current.delete(clean))
+    pendingWrites.current.set(clean, write)
+    return write
+  }, [watchlistTickers])
 
-  const removeWatchlistTicker = useCallback(async (sym: string) => {
-    const clean = sym.trim().toUpperCase()
-    await removeFromWatchlist(clean)
-    setWatchlistTickers(prev => {
-      const next = new Set(prev)
-      next.delete(clean)
-      return next
-    })
-  }, [])
+  const addWatchlistTicker = useCallback((sym: string) => updateWatchlist(sym, true), [updateWatchlist])
+  const removeWatchlistTicker = useCallback((sym: string) => updateWatchlist(sym, false), [updateWatchlist])
 
   const toggleWatchlist = useCallback((sym: string) => {
     const clean = sym.trim().toUpperCase()

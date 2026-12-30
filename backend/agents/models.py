@@ -19,8 +19,16 @@ from langchain_openai import ChatOpenAI
 
 THESYS_BASE_URL = 'https://api.thesys.dev/v1/embed/'
 
-# Synthesizer: Thesys C1 model (emits renderable DSL). Matches the legacy agent.
-SYNTHESIZER_MODEL = os.getenv('SYNTHESIZER_MODEL', 'c1/openai/gpt-5/v-20250930')
+# This C1 release matches the frontend's genui-sdk 0.7.x renderer.
+DEFAULT_SYNTHESIZER = 'c1/openai/gpt-5.2/v-20251230'
+
+
+def synthesizer_model_id() -> str:
+    configured = os.getenv('SYNTHESIZER_MODEL', '').strip()
+    if not configured or configured.startswith('c1/openai/gpt-5/v-'):
+        return DEFAULT_SYNTHESIZER
+    return configured
+
 
 # Cheap tier: real OpenAI. Specialists fan out 3-wide per query, so keep it small.
 SPECIALIST_MODEL = os.getenv('SPECIALIST_MODEL', 'gpt-4o-mini')
@@ -41,7 +49,7 @@ def _desk_api_key() -> str:
 def make_synthesizer_model() -> ChatOpenAI:
     """Thesys-routed C1 model — emits the DSL C1Chat renders."""
     return ChatOpenAI(
-        model=SYNTHESIZER_MODEL,
+        model=synthesizer_model_id(),
         base_url=THESYS_BASE_URL,
         timeout=120,
         max_retries=2,

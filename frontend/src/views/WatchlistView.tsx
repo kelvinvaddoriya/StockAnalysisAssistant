@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import TickerSearch from '../components/TickerSearch'
 import {
   fetchWatchlist,
+  fetchStockOverview,
   formatCompactNumber,
   formatCurrency,
   formatRatio,
@@ -23,7 +24,8 @@ export default function WatchlistView({
   const [entries, setEntries] = useState<WatchlistEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [reloadKey, setReloadKey] = useState(0)
+  const writing = useRef(false)
+  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -45,25 +47,27 @@ export default function WatchlistView({
         if (!cancelled) setLoading(false)
       })
     return () => { cancelled = true }
-  }, [reloadKey])
+  }, [])
 
-  async function handleAdd(sym: string) {
+  async function changeEntry(sym: string, add: boolean, verify = false) {
+    if (loading || writing.current || entries.some(e => e.ticker === sym) === add) return
+    writing.current = true
+    setSaving(true)
     setError('')
     try {
-      await onAddTicker(sym)
-      setReloadKey(k => k + 1)
+      if (add) {
+        if (verify) await fetchStockOverview(sym)
+        await onAddTicker(sym)
+        setEntries(await fetchWatchlist())
+      } else {
+        await onRemoveTicker(sym)
+        setEntries(prev => prev.filter(e => e.ticker !== sym))
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Could not add ${sym}`)
-    }
-  }
-
-  async function handleRemove(sym: string) {
-    setError('')
-    try {
-      await onRemoveTicker(sym)
-      setEntries(prev => prev.filter(e => e.ticker !== sym))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : `Could not remove ${sym}`)
+      setError(err instanceof Error ? err.message : `Could not update ${sym}`)
+    } finally {
+      writing.current = false
+      setSaving(false)
     }
   }
 
@@ -88,7 +92,9 @@ export default function WatchlistView({
 
         <div className="view-toolbar">
           <TickerSearch
-            onSelect={handleAdd}
+            onSelect={sym => void changeEntry(sym, true)}
+            onUnmatched={sym => void changeEntry(sym, true, true)}
+            disabled={loading || saving}
             placeholder="Add ticker to watchlist (e.g. AAPL, NVDA, TSLA)…"
             buttonLabel="Add"
           />
@@ -147,7 +153,8 @@ export default function WatchlistView({
                         <button
                           type="button"
                           className="mini-btn"
-                          onClick={() => handleRemove(entry.ticker)}
+                          disabled={saving}
+                          onClick={() => void changeEntry(entry.ticker, false)}
                         >
                           Remove
                         </button>

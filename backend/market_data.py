@@ -1,10 +1,7 @@
 """
-Shared market-data engine over yfinance.
-
-Single source of truth used by both the REST endpoints (`routes_market.py`)
-and the AI desk tools (`agents/tools.py`). Every public function catches
-exceptions, logs a warning, and degrades gracefully (returning `None`, `[]`,
-or `{}`) rather than raising on user input or transient Yahoo errors.
+Shared market data for REST endpoints and AI tools. The single-stock route
+distinguishes upstream failures from unknown symbols. Batch results and
+agent tools can continue with partial data when a quote is unavailable.
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -16,11 +13,13 @@ import threading
 import yfinance as yf
 from cachetools import TTLCache
 
+from quote_fallback import QuoteUnavailable, fallback_quote
+
 log = logging.getLogger(__name__)
 
 _MINUTE = 60
 _HOUR = 3600
-_CACHES: list[tuple[TTLCache, threading.Lock]] = []
+_CACHES: list[tuple[TTLCache, threading.Condition]] = []
 
 CHART_RANGES: dict[str, tuple[str, str]] = {
     '1d': ('1d', '5m'),
@@ -62,7 +61,8 @@ def ttl_cached(maxsize: int, ttl: int, *, normalize_upper: bool = True):
     """Thread-safe TTL cache that normalizes string keys, never holds its lock
     across network I/O, and skips caching None, empty collections, or error strings."""
     cache = TTLCache(maxsize=maxsize, ttl=ttl)
-    lock = threading.Lock()
+    lock = threading.Condition()
+    pending = set()
     _CACHES.append((cache, lock))
 
     def decorator(fn):
@@ -73,13 +73,20 @@ def ttl_cached(maxsize: int, ttl: int, *, normalize_upper: bool = True):
                 norm = norm.upper()
             key = (norm, *args, *sorted(kwargs.items()))
             with lock:
+                lock.wait_for(lambda: key not in pending)
                 if key in cache:
                     return cache[key]
-            result = fn(norm, *args, **kwargs)
-            if result is not None and not isinstance(result, str) and result != [] and result != {}:
+                pending.add(key)
+            try:
+                result = fn(norm, *args, **kwargs)
+                if result is not None and not isinstance(result, str) and result != [] and result != {}:
+                    with lock:
+                        cache[key] = result
+                return result
+            finally:
                 with lock:
-                    cache[key] = result
-            return result
+                    pending.remove(key)
+                    lock.notify_all()
 
         def cache_clear():
             with lock:
@@ -262,24 +269,46 @@ def search_tickers(query: str, limit: int = 8) -> list[dict]:
 
 
 @ttl_cached(maxsize=256, ttl=2 * _MINUTE)
-def get_stock_overview(ticker: str) -> dict | None:
-    """Return profile, live quote, valuation ratios, margins, and analyst snapshot."""
+def _quote_info(ticker: str) -> dict | None:
     try:
-        info = yf.Ticker(ticker).info or {}
-    except Exception as e:
-        log.warning('get_stock_overview failed for %s: %s', ticker, e)
+        info = yf.Ticker(ticker).info
+        if isinstance(info, dict) and any(
+            (_clean_num(info.get(key)) or 0) > 0 for key in ('currentPrice', 'regularMarketPrice')
+        ):
+            return info
+    except Exception as exc:
+        log.info('Full profile unavailable for %s (%s)', ticker, type(exc).__name__)
+    info = fallback_quote(ticker)
+    if info:
+        log.info('Quote fallback succeeded for %s via %s', ticker, info['quoteSource'])
+    return info
+
+
+def get_stock_overview(ticker: str) -> dict | None:
+    """Optional quote for batch results, comparisons and agent tools."""
+    try:
+        return lookup_stock_overview(ticker)
+    except QuoteUnavailable:
+        log.warning('Quote providers unavailable for %s', ticker)
         return None
-    if not isinstance(info, dict):
+
+
+def lookup_stock_overview(ticker: str) -> dict | None:
+    """Preserve provider outages for the single-stock REST endpoint."""
+    ticker = ticker.strip().upper()
+    info = _quote_info(ticker)
+    if not info:
         return None
     price = _clean_num(info.get('currentPrice'))
-    if price is None:
+    if price is None or price <= 0:
         price = _clean_num(info.get('regularMarketPrice'))
-    if price is None:
-        return None
     prev = _clean_num(info.get('regularMarketPreviousClose') or info.get('previousClose'))
     change, pct = _compute_change(info, price, prev)
     return {
         'symbol': info.get('symbol') or ticker,
+        'quoteSource': info.get('quoteSource', 'Yahoo Finance'),
+        'quoteTime': _format_epoch(info.get('regularMarketTime'), '%Y-%m-%dT%H:%M:%SZ'),
+        'quoteDate': info.get('quoteDate'),
         'name': info.get('longName') or info.get('shortName') or ticker,
         'exchange': info.get('fullExchangeName') or info.get('exchange') or '',
         'currency': info.get('currency') or 'USD',
@@ -350,8 +379,13 @@ def fetch_history(ticker: str, *, interval: str = '1d', **window):
     # Never substitute today's quote for an older gap or an intraday candle.
     try:
         last = hist.index[-1]
-        info = instrument.info
-        if last.tzinfo is None or datetime.fromtimestamp(info['regularMarketTime'], last.tzinfo).date() != last.date():
+        info = _quote_info(ticker)
+        if not info or last.tzinfo is None:
+            return hist
+        session = info.get('quoteDate')
+        if not session and info.get('regularMarketTime') is not None:
+            session = datetime.fromtimestamp(info['regularMarketTime'], last.tzinfo).date().isoformat()
+        if session != last.date().isoformat():
             return hist
         if _clean_num(info.get('regularMarketPrice')) is None:
             return hist

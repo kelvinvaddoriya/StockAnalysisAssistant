@@ -1,0 +1,107 @@
+"""Regular-session quotes for when the full Yahoo profile is unavailable."""
+from datetime import datetime
+import logging
+import math
+import re
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+import httpx
+
+log = logging.getLogger(__name__)
+
+
+class QuoteUnavailable(Exception):
+    """No provider could establish a price or confirm a missing symbol."""
+
+
+def _number(raw):
+    try:
+        n = float(str(raw).replace('$', '').replace(',', '').strip())
+        return n if math.isfinite(n) else None
+    except ValueError:
+        return None
+
+
+def _nasdaq(data, ticker):
+    if data.get('symbol') != ticker:
+        return None
+    # In extended hours the primary quote is a different session and its
+    # net change is relative to today's close, not the previous day's close.
+    primary = data.get('primaryData') or {}
+    secondary = data.get('secondaryData') or {}
+    if (secondary.get('lastTradeTimestamp') or '').startswith('Closed at'):
+        trade = secondary
+    elif data.get('marketStatus') in ('Market Open', 'Market Closed', 'Open', 'Closed'):
+        trade = primary
+    else:
+        return None
+    price = _number(trade.get('lastSalePrice'))
+    if price is None or price <= 0:
+        return None
+    timestamp = (trade.get('lastTradeTimestamp') or '').removeprefix('Closed at ').removesuffix(' ET')
+    # Nasdaq can report just the session date when markets are closed.
+    has_time = ':' in timestamp
+    session = datetime.strptime(timestamp, '%b %d, %Y %I:%M %p' if has_time else '%b %d, %Y')
+    session = session.replace(tzinfo=ZoneInfo('America/New_York'))
+    change = _number(trade.get('netChange'))
+    info = {
+        'symbol': ticker, 'longName': data.get('companyName'), 'exchange': data.get('exchange'),
+        'currency': 'USD', 'regularMarketPrice': price, 'quoteDate': session.date().isoformat(),
+        'regularMarketTime': int(session.timestamp()) if has_time else None,
+        'regularMarketChange': change, 'regularMarketVolume': _number(trade.get('volume')),
+        'regularMarketPreviousClose': round(price - change, 6) if change is not None else None,
+        'quoteSource': 'Nasdaq',
+    }
+    for key, prefix in [('dayrange', 'regularMarketDay'), ('fiftyTwoWeekHighLow', 'fiftyTwoWeek')]:
+        value = ((data.get('keyStats') or {}).get(key) or {}).get('value') or ''
+        low, _, high = value.partition(' - ')
+        low, high = _number(low), _number(high)
+        if low is not None and high is not None and low <= price <= high:
+            info[prefix + 'Low'] = low
+            info[prefix + 'High'] = high
+    return info
+
+
+def _chart(payload, ticker):
+    result = payload['chart']['result'][0]
+    meta = result['meta']
+    price = _number(meta.get('regularMarketPrice'))
+    if meta.get('symbol') != ticker or not meta.get('currency') or price is None or price <= 0:
+        return None
+    info = dict(meta, quoteSource='Yahoo Finance chart', regularMarketPrice=price,
+                regularMarketPreviousClose=meta.get('chartPreviousClose'))
+    bars = result.get('indicators', {}).get('quote') or []
+    if bars and bars[0].get('open'):
+        info['regularMarketOpen'] = bars[0]['open'][-1]
+    return info
+
+
+def fallback_quote(ticker: str) -> dict | None:
+    """Return None only for a confirmed unknown symbol. Bound each provider call."""
+    if not re.fullmatch(r'[A-Z0-9.^=-]{1,15}', ticker):
+        return None
+    headers = {'User-Agent': 'Bourse/2.0 stock research'}
+    with httpx.Client(timeout=4, headers=headers) as client:
+        if re.fullmatch(r'[A-Z]{1,5}', ticker):
+            try:
+                res = client.get(f'https://api.nasdaq.com/api/quote/{ticker}/info', params={'assetclass': 'stocks'})
+                info = _nasdaq(res.raise_for_status().json().get('data') or {}, ticker)
+                if info:
+                    return info
+            except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+                log.info('Nasdaq quote unavailable for %s (%s)', ticker, type(exc).__name__)
+
+        # This endpoint serves international listings, ETFs and indices without
+        # needing the quote-summary session. One day gives the prior close.
+        try:
+            res = client.get(f'https://query1.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe="")}',
+                             params={'interval': '1d', 'range': '1d'})
+            if res.status_code == 404 and res.json()['chart']['error']['code'] == 'Not Found':
+                return None
+            info = _chart(res.raise_for_status().json(), ticker)
+            if info:
+                return info
+        except (httpx.HTTPError, KeyError, ValueError, IndexError, TypeError, AttributeError) as exc:
+            log.info('Chart quote unavailable for %s (%s)', ticker, type(exc).__name__)
+    raise QuoteUnavailable(ticker)

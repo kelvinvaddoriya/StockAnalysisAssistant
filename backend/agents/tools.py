@@ -92,16 +92,18 @@ _TICKER_HELP = (
 def get_stock_price(ticker: str):
     try:
         hist = market_data.fetch_history(ticker, period='5d')
-        price = None if hist.empty else market_data._clean_num(hist['Close'].iloc[-1])
-        if price is None:
-            return (
-                f'No data for ticker "{ticker}". If this is a non-US stock, '
-                'retry with the exchange suffix (e.g. .NS, .L, .T, .HK).'
-            )
-        return price
+        if not hist.empty:
+            price = market_data._clean_num(hist['Close'].iloc[-1])
+            if price is not None:
+                return price
+            # fetch_history already tried a quote matching the missing bar.
+            return f'No data for ticker "{ticker}" for the latest session.'
     except Exception as e:
-        log.warning('get_stock_price failed for %s: %s', ticker, e)
-        return f'No data for ticker "{ticker}" (market data lookup failed).'
+        log.info('Price history unavailable for %s (%s)', ticker, type(e).__name__)
+    overview = market_data.get_stock_overview(ticker)
+    if overview:
+        return overview['price']
+    return f'No data for ticker "{ticker}". If non-US, retry with the exchange suffix.'
 
 
 @tool('get_historical_stock_price',

@@ -338,6 +338,13 @@ export default function StockProfileView({
                   {overview.sector && <span className="stock-badge">{overview.sector}</span>}
                 </div>
                 <h2 className="stock-name">{overview.name}</h2>
+                {overview.quoteSource && overview.quoteSource !== 'Yahoo Finance' && (
+                  <small>
+                    {overview.quoteSource} · Price data only
+                    {overview.quoteTime ? ` · ${new Date(overview.quoteTime).toLocaleString()}`
+                      : overview.quoteDate && ` · ${overview.quoteDate}`}
+                  </small>
+                )}
               </div>
               <div className="stock-hero-right">
                 <div className="stock-price-block">

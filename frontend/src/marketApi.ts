@@ -11,6 +11,9 @@ export interface SearchResult {
 }
 
 export interface StockOverview {
+  quoteSource?: string
+  quoteTime?: string | null
+  quoteDate?: string | null
   symbol: string
   name: string
   exchange: string
@@ -288,7 +291,7 @@ export function fetchWatchlist(): Promise<WatchlistEntry[]> {
   return getJson('/api/watchlist')
 }
 
-export async function addToWatchlist(ticker: string, notes = ''): Promise<{ ok: boolean; ticker?: string; error?: string }> {
+export async function addToWatchlist(ticker: string, notes?: string): Promise<{ ok: boolean; ticker?: string; error?: string }> {
   const res = await authedFetch('/api/watchlist', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

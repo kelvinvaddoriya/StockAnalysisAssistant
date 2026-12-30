@@ -47,7 +47,7 @@ The browser also talks **directly** to Supabase for login/signup (using the publ
 | Backend hosting | Render free web service | `render.yaml`, `bourse-backend`, frankfurt |
 | Agent framework | LangGraph `StateGraph` — multi-agent desk | `backend/agents/graph.py` |
 | Specialists | `create_react_agent` per domain (fundamentals / news / market) | `backend/agents/specialists.py` |
-| LLMs | Synthesizer: Thesys-routed GPT-5; supervisor + specialists: OpenAI `gpt-4o-mini` | `backend/agents/models.py` |
+| LLMs | Synthesizer: Thesys-routed GPT-5.2; supervisor + specialists: OpenAI `gpt-4o-mini` | `backend/agents/models.py` |
 | Market data tools | `yfinance` (11 desk tools + REST market/stock/discover endpoints) | `backend/market_data.py`, `backend/agents/tools.py`, `backend/routes_market.py` |
 | Auth + DB | Supabase | external (`bfggkbsjnxyptrfotrjc`) |
 | CI/CD | Render + Vercel Git integration (auto-deploy on push to `main`) | `render.yaml` / Vercel dashboard |
@@ -79,7 +79,7 @@ Browser          Render / FastAPI       Desk graph (LangGraph)                  
    │                    │                     │  │ (4o-mini)  ││(4o-mini)│(4o-mini) │◄─ data ─┤      │
    │                    │                     │  └─────┬──────┘└───┬────┘└────┬─────┘    │            │
    │                    │                     │        └─── findings → state ──┘         │            │
-   │                    │                     │  ┌── synthesizer (Thesys GPT-5) ──┐      │            │
+   │                    │                     │  ┌── synthesizer (Thesys GPT-5.2) ──┐      │            │
    │                    │                     │  │ merge + self-check → C1 DSL    │      │            │
    │ ◄ SSE <content> ───┤ ◄ messages{synth} ──┤  └────────────────────────────────┘      │            │
    │ C1Chat renders     │  (only synthesizer  │                                          │            │
@@ -101,7 +101,7 @@ The supervisor may also return an **empty route** (greeting, capability question
 
 **Thread ownership check.** Before spending LLM tokens, `chat()` looks up the existing thread's `user_id` and 404s if it belongs to someone else (`main.py:_chat_owner`). New threads pass through; on `_save_to_db` they get inserted with the requesting user's id.
 
-**The desk graph.** `build_desk_graph` (`backend/agents/graph.py`) compiles a LangGraph `StateGraph`: `supervisor → [fundamentals ‖ news ‖ market] → synthesizer`. The supervisor (`agents/supervisor.py`) is a cheap `gpt-4o-mini` router that picks the minimal set of specialists and writes `route` into state. Its conditional edge fans out to exactly those specialists in parallel; they each run their own `create_react_agent` ReAct loop over a slice of the `yfinance` toolbelt (`agents/specialists.py`) and write a findings note to their own state key. The synthesizer (`agents/synthesizer.py`, Thesys GPT-5) merges the notes, applies a self-check (cross-referencing figures, flagging disagreements/gaps), and emits the C1 DSL. Conversation state per `thread_id` lives in a LangGraph checkpointer via the `messages` channel (`add_messages` reducer) — Postgres-backed when `DATABASE_URL` is set, in-memory otherwise (see §10). The supervisor resets the per-turn findings scratch each turn so a specialist that ran last turn can't leak stale data into this one.
+**The desk graph.** `build_desk_graph` (`backend/agents/graph.py`) compiles a LangGraph `StateGraph`: `supervisor → [fundamentals ‖ news ‖ market] → synthesizer`. The supervisor (`agents/supervisor.py`) is a cheap `gpt-4o-mini` router that picks the minimal set of specialists and writes `route` into state. Its conditional edge fans out to exactly those specialists in parallel; they each run their own `create_react_agent` ReAct loop over a slice of the `yfinance` toolbelt (`agents/specialists.py`) and write a findings note to their own state key. The synthesizer (`agents/synthesizer.py`, Thesys GPT-5.2) merges the notes, applies a self-check (cross-referencing figures, flagging disagreements/gaps), and emits the C1 DSL. Conversation state per `thread_id` lives in a LangGraph checkpointer via the `messages` channel (`add_messages` reducer) — Postgres-backed when `DATABASE_URL` is set, in-memory otherwise (see §10). The supervisor resets the per-turn findings scratch each turn so a specialist that ran last turn can't leak stale data into this one.
 
 **Two model tiers, two keys.** The synthesizer stays on the Thesys-routed C1 model (its output *is* the renderable DSL), authenticated by `OPENAI_API_KEY` (the `sk-th-…` Thesys key). The supervisor and the three specialists run on real OpenAI `gpt-4o-mini` to keep the 3-wide fan-out cheap, authenticated by a separate `DESK_OPENAI_API_KEY` (`sk-proj-…`) passed explicitly in `agents/models.py` — relying on the default env lookup would grab the Thesys key and 401 against OpenAI.
 

@@ -10,6 +10,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from quote_fallback import QuoteUnavailable
 from market_data import (
     ALLOWED_PRESETS,
     ALLOWED_SECTORS,
@@ -26,7 +27,7 @@ from market_data import (
     get_screener_results,
     get_sec_filings,
     get_stock_news_list,
-    get_stock_overview,
+    lookup_stock_overview,
     search_tickers,
 )
 
@@ -128,8 +129,10 @@ def _handle_add_watchlist(db, user_id: str, item: WatchlistItemIn):
     if not db:
         return {'ok': False, 'error': 'no db'}
     try:
-        existing = db.table('watchlist').select('ticker').eq('user_id', user_id).execute()
-        current_tickers = {r['ticker'] for r in (existing.data or [])}
+        existing = db.table('watchlist').select('ticker,notes').eq('user_id', user_id).execute()
+        current_tickers = {r['ticker']: r.get('notes', '') for r in (existing.data or [])}
+        if sym in current_tickers and ('notes' not in item.model_fields_set or current_tickers[sym] == item.notes.strip()):
+            return {'ok': True, 'ticker': sym}
         if sym not in current_tickers and len(current_tickers) >= _MAX_WATCHLIST_ITEMS:
             raise HTTPException(status_code=400, detail=f'Watchlist limit ({_MAX_WATCHLIST_ITEMS}) reached')
         db.table('watchlist').upsert(
@@ -189,7 +192,10 @@ def _register_stock_routes(router: APIRouter, auth_dep) -> None:
     @router.get('/api/stocks/{ticker}/overview')
     def stock_overview(ticker: str, user: dict = auth_dep):
         sym = _clean_ticker(ticker)
-        data = get_stock_overview(sym)
+        try:
+            data = lookup_stock_overview(sym)
+        except QuoteUnavailable as exc:
+            raise HTTPException(status_code=503, detail='Price data temporarily unavailable. Please retry shortly.') from exc
         if not data:
             raise HTTPException(status_code=404, detail=f'Ticker "{sym}" not found')
         return data

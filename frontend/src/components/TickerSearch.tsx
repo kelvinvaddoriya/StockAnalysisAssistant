@@ -6,13 +6,19 @@ export default function TickerSearch({
   placeholder = 'Search ticker or company (e.g. AAPL, NVDA, RELIANCE.NS)…',
   buttonLabel = 'Go',
   initialValue = '',
+  disabled = false,
+  onUnmatched,
 }: {
   onSelect: (symbol: string) => void
   placeholder?: string
   buttonLabel?: string
   initialValue?: string
+  disabled?: boolean
+  onUnmatched?: (symbol: string) => void
 }) {
+  const requireMatch = Boolean(onUnmatched)
   const [query, setQuery] = useState(initialValue)
+  const [searched, setSearched] = useState(false)
   const [results, setResults] = useState<SearchResult[]>([])
   const [open, setOpen] = useState(false)
   const [activeIdx, setActiveIdx] = useState(-1)
@@ -26,13 +32,17 @@ export default function TickerSearch({
       searchTickers(trimmed, 8)
         .then(items => {
           if (!cancelled) {
+            setSearched(true)
             setResults(items)
             setOpen(items.length > 0)
             setActiveIdx(-1)
           }
         })
         .catch(() => {
-          if (!cancelled) setResults([])
+          if (!cancelled) {
+            setSearched(true)
+            setResults([])
+          }
         })
     }, 250)
     return () => {
@@ -53,11 +63,27 @@ export default function TickerSearch({
 
   function commit(symbol: string) {
     const clean = symbol.trim().toUpperCase()
-    if (!clean) return
-    setQuery(clean)
+    if (!clean || disabled) return
+    setQuery(requireMatch ? '' : clean)
+    setSearched(false)
     setOpen(false)
     setResults([])
     onSelect(clean)
+  }
+
+  const exact = results.some(r => r.symbol === query.trim().toUpperCase())
+  const needsSelection = requireMatch && !exact && (!searched || results.length > 0)
+
+  function submit() {
+    if (needsSelection) {
+      setOpen(true)
+      return
+    }
+    if (onUnmatched && !results.length) {
+      onUnmatched(query.trim().toUpperCase())
+      return
+    }
+    commit(query)
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -76,7 +102,7 @@ export default function TickerSearch({
       if (open && activeIdx >= 0 && results[activeIdx]) {
         commit(results[activeIdx].symbol)
       } else {
-        commit(query)
+        submit()
       }
     }
   }
@@ -87,14 +113,15 @@ export default function TickerSearch({
         <input
           type="text"
           className="ticker-search-input"
+          disabled={disabled}
           value={query}
           onChange={e => {
             const next = e.target.value
             setQuery(next)
-            if (!next.trim()) {
-              setResults([])
-              setOpen(false)
-            }
+            setSearched(false)
+            setResults([])
+            setActiveIdx(-1)
+            setOpen(false)
           }}
           onFocus={() => results.length > 0 && setOpen(true)}
           onKeyDown={handleKeyDown}
@@ -105,12 +132,16 @@ export default function TickerSearch({
         <button
           type="button"
           className="rbtn ticker-search-btn"
-          onClick={() => commit(query)}
+          disabled={disabled || (needsSelection && !results.length)}
+          onClick={submit}
         >
-          {buttonLabel}
+          {needsSelection && results.length ? 'Choose ticker' : buttonLabel}
         </button>
       </div>
-      {open && results.length > 0 && (
+      {requireMatch && searched && !results.length && (
+        <div role="status">No suggestions. Add will check the exact ticker.</div>
+      )}
+      {!disabled && open && results.length > 0 && (
         <ul className="ticker-search-menu" role="listbox">
           {results.map((r, i) => (
             <li key={r.symbol} role="option" aria-selected={i === activeIdx}>

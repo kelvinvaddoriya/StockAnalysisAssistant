@@ -91,3 +91,26 @@ class TestSynthesizer:
         assert out['answer'] == '<content thesys="true">Answer</content>'
         assert len(out['messages']) == 1
         assert isinstance(out['messages'][0], AIMessage)
+
+
+def test_synthesizer_model_upgrades_retired_configuration(monkeypatch):
+    monkeypatch.setenv('SYNTHESIZER_MODEL', 'c1/openai/gpt-5/v-20250930')
+    assert models.synthesizer_model_id() == 'c1/openai/gpt-5.2/v-20251230'
+    monkeypatch.setenv('SYNTHESIZER_MODEL', 'custom-model')
+    assert models.synthesizer_model_id() == 'custom-model'
+
+
+def test_retired_model_uses_plain_text_fallback_only_for_model_errors(monkeypatch):
+    primary = MagicMock()
+    primary.invoke.side_effect = RuntimeError('404 The model gpt-5-2025-08-07 has been deprecated')
+    backup = MagicMock()
+    backup.invoke.return_value = AIMessage('The answer')
+    monkeypatch.setattr('agents.synthesizer.make_specialist_model', lambda: backup)
+    result = synthesizer_node({'query': 'Hi', 'market': 'Notes'}, model=primary)
+    assert result['answer'] == 'The answer'
+    assert 'plain text' in backup.invoke.call_args.args[0][0].content
+    assert 'Notes' in backup.invoke.call_args.args[0][-1].content
+    primary.invoke.side_effect = TimeoutError()
+    with pytest.raises(TimeoutError):
+        synthesizer_node({'query': 'Hi'}, model=primary)
+    backup.invoke.assert_called_once()

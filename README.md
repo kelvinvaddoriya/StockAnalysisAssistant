@@ -16,7 +16,7 @@ supervisor  →  [ fundamentals ‖ news ‖ market ]  →  synthesizer
 
 - **Supervisor** (`gpt-4o-mini`) reads the question and routes it to the minimal set of specialists — possibly none, for a greeting or a general concept question.
 - **Specialists** are `create_react_agent` ReAct loops, each with its own slice of the `yfinance` toolbelt, running in parallel and writing a findings note to graph state.
-- **Synthesizer** (Thesys-routed GPT-5) merges the notes, cross-checks the figures, and emits C1 DSL — the renderable UI the frontend draws.
+- **Synthesizer** (Thesys-routed GPT-5.2) merges the notes, cross-checks the figures, and emits C1 DSL — the renderable UI the frontend draws.
 
 | Tool | Used by | What it does |
 |---|---|---|
@@ -32,6 +32,16 @@ supervisor  →  [ fundamentals ‖ news ‖ market ]  →  synthesizer
 | `get_analyst_forecast` | news, market | Analyst price targets, consensus ratings, EPS/revenue estimates |
 | `get_stock_news` | news | Recent news articles |
 
+The default synthesizer is `c1/openai/gpt-5.2/v-20251230` for the installed C1 SDK.
+Set `SYNTHESIZER_MODEL` to choose another compatible model. Retired GPT-5 routes
+use the default. If C1 reports an unavailable model, the desk retries in plain
+text using its existing OpenAI specialist model.
+
+If Yahoo's full profile is unavailable, the backend checks Nasdaq for US
+stocks, then Yahoo's chart feed. These sources provide regular-session quotes
+with limited metadata. The profile labels the source and leaves missing
+fundamentals blank. A temporary outage returns HTTP 503 for the overview.
+
 Only synthesizer tokens reach the browser; specialist chatter and tool JSON are filtered out and surfaced as ephemeral "Analysing fundamentals…" status lines. Multi-turn context lives in a LangGraph checkpointer — Postgres-backed in production, in-memory locally.
 
 The frontend is a React 19 + TypeScript SPA (Vite) built around the [`@thesysai/genui-sdk`](https://www.thesys.dev/) `C1Chat` component. Auth and chat history are backed by Supabase.
@@ -43,7 +53,7 @@ The frontend is a React 19 + TypeScript SPA (Vite) built around the [`@thesysai/
 **Backend**
 - Python 3.11 · FastAPI + Uvicorn (port `8888`), SSE streaming
 - LangGraph `StateGraph` — supervisor / specialists / synthesizer
-- Two model tiers: Thesys-routed GPT-5 (synthesizer) + OpenAI `gpt-4o-mini` (supervisor, specialists)
+- Two model tiers: Thesys-routed GPT-5.2 (synthesizer) + OpenAI `gpt-4o-mini` (supervisor, specialists)
 - `yfinance` — market data
 - Supabase (`service_role`) — auth verification + chat persistence
 - `langgraph-checkpoint-postgres` — durable conversation memory

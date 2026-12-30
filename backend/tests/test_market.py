@@ -25,7 +25,8 @@ def _fake_user():
 
 
 @pytest.fixture(autouse=True)
-def _clear_caches():
+def _clear_caches(monkeypatch):
+    monkeypatch.setattr(market_data, "fallback_quote", lambda ticker: None)
     market_data.clear_all_caches()
 
 
@@ -222,10 +223,10 @@ class TestMarketAndWatchlistApi:
 
     def test_stock_endpoints_validation_and_responses(self, client, monkeypatch):
         assert client.get('/api/stocks/bad$ticker!/overview').status_code == 422
-        monkeypatch.setattr('routes_market.get_stock_overview', lambda sym: None)
+        monkeypatch.setattr('routes_market.lookup_stock_overview', lambda sym: None)
         assert client.get('/api/stocks/MISSING/overview').status_code == 404
 
-        monkeypatch.setattr('routes_market.get_stock_overview', lambda sym: {'symbol': sym, 'price': 150.0})
+        monkeypatch.setattr('routes_market.lookup_stock_overview', lambda sym: {'symbol': sym, 'price': 150.0})
         assert client.get('/api/stocks/aapl/overview').json()['symbol'] == 'AAPL'
 
         assert client.get('/api/stocks/AAPL/chart?range=100y').status_code == 422
@@ -455,3 +456,38 @@ def test_company_news_requires_matching_listing_or_exact_company_name(monkeypatc
     )
     monkeypatch.setattr(yf, 'Search', MagicMock(side_effect=[MagicMock(news=[]), company]))
     assert market_data.get_stock_news_list('7203.T') == [{'title': 'Matched', 'url': 'https://example.com/news'}]
+
+
+def test_identical_watchlist_add_skips_upsert_and_preserves_notes():
+    from routes_market import _handle_add_watchlist, WatchlistItemIn
+    db = MagicMock()
+    table = db.table.return_value
+    table.select.return_value.eq.return_value.execute.return_value.data = [{'ticker': 'AAPL', 'notes': 'keep'}]
+    assert _handle_add_watchlist(db, 'user', WatchlistItemIn(ticker='aapl'))['ok']
+    table.upsert.assert_not_called()
+
+
+def test_quote_outage_returns_503_and_batch_keeps_working(client, monkeypatch):
+    from quote_fallback import QuoteUnavailable
+    monkeypatch.setattr(yf, 'Ticker', MagicMock(side_effect=RuntimeError('429')))
+    monkeypatch.setattr(market_data, 'fallback_quote', MagicMock(side_effect=QuoteUnavailable('AAPL')))
+    assert client.get('/api/stocks/AAPL/overview').status_code == 503
+    assert market_data.get_quotes_batch(['AAPL']) == []
+
+
+def test_overview_coalesces_parallel_profile_requests(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    release = Event()
+
+    def load(sym):
+        assert release.wait(3)
+        return MagicMock(info={'symbol': sym, 'currentPrice': 100})
+
+    provider = MagicMock(side_effect=load)
+    monkeypatch.setattr(yf, 'Ticker', provider)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futures = [pool.submit(market_data.get_stock_overview, 'aapl') for _ in range(5)]
+        release.set()
+        assert [f.result()['price'] for f in futures] == [100] * 5
+    provider.assert_called_once_with('AAPL')
