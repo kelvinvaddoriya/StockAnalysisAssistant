@@ -7,6 +7,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
+import yfinance as yf
 
 log = logging.getLogger(__name__)
 
@@ -63,14 +64,39 @@ def _nasdaq(data, ticker):
     return info
 
 
-def _chart(payload, ticker):
-    result = payload['chart']['result'][0]
-    meta = result['meta']
+def _session_quote(meta, ticker, source):
     price = _number(meta.get('regularMarketPrice'))
     if meta.get('symbol') != ticker or not meta.get('currency') or price is None or price <= 0:
         return None
-    info = dict(meta, quoteSource='Yahoo Finance chart', regularMarketPrice=price,
-                regularMarketPreviousClose=meta.get('chartPreviousClose'))
+    # Both chart requests span exactly one session. chartPreviousClose refers
+    # to the start of the entire range and is unsafe on a multi-day response.
+    previous = meta.get('previousClose')
+    if previous is None and meta.get('range', '1d') == '1d':
+        previous = meta.get('chartPreviousClose')
+    return dict(meta, quoteSource=source, regularMarketPrice=price,
+                regularMarketPreviousClose=_number(previous))
+
+
+def _history_quote(ticker):
+    instrument = yf.Ticker(ticker)
+    bars = instrument.history(period='1d', interval='1h', auto_adjust=False, timeout=4)
+    if bars.empty:
+        return None
+    # An hourly bar can end before the closing auction. Use the exchange's
+    # regular-session price and verify the date against the last trading bar.
+    meta = instrument.history_metadata
+    last = bars.index[-1]
+    timestamp = meta.get('regularMarketTime')
+    if not timestamp or last.tzinfo is None or datetime.fromtimestamp(timestamp, last.tzinfo).date() != last.date():
+        return None
+    return _session_quote(meta, ticker, 'Yahoo Finance history')
+
+
+def _chart(payload, ticker):
+    result = payload['chart']['result'][0]
+    info = _session_quote(result['meta'], ticker, 'Yahoo Finance chart')
+    if not info:
+        return None
     bars = result.get('indicators', {}).get('quote') or []
     if bars and bars[0].get('open'):
         info['regularMarketOpen'] = bars[0]['open'][-1]
@@ -81,6 +107,12 @@ def fallback_quote(ticker: str) -> dict | None:
     """Return None only for a confirmed unknown symbol. Bound each provider call."""
     if not re.fullmatch(r'[A-Z0-9.^=-]{1,15}', ticker):
         return None
+    try:
+        info = _history_quote(ticker)
+        if info:
+            return info
+    except Exception as exc:
+        log.info('History quote unavailable for %s (%s)', ticker, type(exc).__name__)
     headers = {'User-Agent': 'Bourse/2.0 stock research'}
     with httpx.Client(timeout=4, headers=headers) as client:
         if re.fullmatch(r'[A-Z]{1,5}', ticker):

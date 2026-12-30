@@ -284,6 +284,20 @@ def _quote_info(ticker: str) -> dict | None:
     return info
 
 
+@ttl_cached(maxsize=1, ttl=5 * _MINUTE)
+def quote_fallback_healthy(ticker: str) -> bool:
+    """Cache failures too, so repeated health probes don't amplify an outage."""
+    try:
+        info = fallback_quote(ticker)
+        if info and info['currency'] == 'USD' and info['regularMarketPrice'] > 0:
+            log.info('Quote fallback succeeded for %s via %s (health probe)', ticker, info['quoteSource'])
+            return True
+    except QuoteUnavailable:
+        pass
+    log.warning('Quote fallback health probe failed')
+    return False
+
+
 def get_stock_overview(ticker: str) -> dict | None:
     """Optional quote for batch results, comparisons and agent tools."""
     try:

@@ -32,6 +32,19 @@ def client():
 # ── /api/health ───────────────────────────────────────────────────────────────
 
 class TestHealth:
+    def test_optional_quote_probe_caches_outage_and_accepts_no_symbol(self, client, monkeypatch):
+        import market_data
+        from quote_fallback import QuoteUnavailable
+        market_data.quote_fallback_healthy.cache_clear()
+        quote = MagicMock(side_effect=QuoteUnavailable('outage'))
+        monkeypatch.setattr(market_data, 'fallback_quote', quote)
+        assert 'quote_fallback' not in client.get('/api/health').json()
+        quote.assert_not_called()
+        for _ in range(2):
+            assert client.get('/api/health?market=1&ticker=TSLA').json()['quote_fallback'] is False
+        quote.assert_called_once_with('AAPL')
+        market_data.quote_fallback_healthy.cache_clear()
+
     def test_returns_200(self, client):
         r = client.get('/api/health')
         assert r.status_code == 200

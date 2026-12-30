@@ -25,6 +25,7 @@ from supabase import create_client, Client as SupabaseClient
 # The multi-agent "analyst desk" — supervisor → specialists → synthesizer.
 from agents.graph import build_desk_graph
 from agents.state import SUPERVISOR, SYNTHESIZER
+from market_data import quote_fallback_healthy
 from routes_market import create_market_router
 
 logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
@@ -342,17 +343,18 @@ def _human_wait(seconds: int) -> str:
 # ---------------------------------------------------------------------------
 
 @app.get('/api/health')
-def health(deep: int = 0):
-    """Liveness by default; full dependency probe with ?deep=1.
+def health(deep: int = 0, market: bool = False):
+    """Liveness by default, database with ?deep=1, fixed quote probe with ?market=1.
 
     Render polls this every few seconds. Probing Supabase on every poll cost
     roughly 34k needless REST queries a day and told us nothing the process
     being up didn't already — the probe is opt-in now.
     """
+    checks_extra = {'quote_fallback': quote_fallback_healthy('AAPL')} if market else {}
     if not deep:
-        return {'status': 'ok', 'db_configured': db is not None}
+        return {'status': 'ok', 'db_configured': db is not None, **checks_extra}
 
-    status = {'db': False, 'tables': []}
+    status = {'db': False, 'tables': [], **checks_extra}
     if db:
         checks = {
             'chats': 'id',

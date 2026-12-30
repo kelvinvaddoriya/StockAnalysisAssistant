@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock
 
 import httpx
+import pandas as pd
 import pytest
 import yfinance as yf
 
@@ -21,6 +22,26 @@ def offline(monkeypatch):
 
 def response(payload, status=200):
     return httpx.Response(status, json=payload, request=httpx.Request('GET', 'https://example.com'))
+
+
+def test_history_uses_session_price_instead_of_final_hourly_trade(offline, monkeypatch):
+    instrument = MagicMock()
+    monkeypatch.setattr(yf, 'Ticker', lambda ticker: instrument)
+    last = pd.Timestamp('2026-12-29 15:30', tz='America/New_York')
+    instrument.history.return_value = pd.DataFrame({'Close': [17.22]}, index=[last])
+    instrument.history_metadata = {
+        'symbol': 'NGL', 'currency': 'USD', 'regularMarketPrice': 17.29,
+        'regularMarketTime': int(last.timestamp()) + 1800, 'previousClose': 15.39,
+        'chartPreviousClose': 15.70, 'range': '5d',
+    }
+    q = market_data.lookup_stock_overview('NGL')
+    assert q['price'] == 17.29 and q['previousClose'] == 15.39
+    assert q['quoteSource'] == 'Yahoo Finance history'
+    offline.assert_not_called()
+    instrument.history_metadata['regularMarketTime'] -= 86400
+    offline.side_effect = httpx.ReadTimeout('unavailable')
+    with pytest.raises(QuoteUnavailable):
+        fallback_quote('NGL')
 
 
 def test_nasdaq_uses_regular_close_during_extended_hours(offline):

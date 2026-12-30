@@ -37,10 +37,13 @@ Set `SYNTHESIZER_MODEL` to choose another compatible model. Retired GPT-5 routes
 use the default. If C1 reports an unavailable model, the desk retries in plain
 text using its existing OpenAI specialist model.
 
-If Yahoo's full profile is unavailable, the backend checks Nasdaq for US
-stocks, then Yahoo's chart feed. These sources provide regular-session quotes
+If Yahoo's full profile is unavailable, the backend uses regular-session
+metadata from price history, then Nasdaq for US stocks and the direct Yahoo
+chart feed. These sources provide regular-session quotes
 with limited metadata. The profile labels the source and leaves missing
 fundamentals blank. A temporary outage returns HTTP 503 for the overview.
+Use `/api/health?market=1` to check the fallback from the deployed server.
+It tests AAPL and reports only a boolean, cached for five minutes even on failure.
 
 Only synthesizer tokens reach the browser; specialist chatter and tool JSON are filtered out and surfaced as ephemeral "Analysing fundamentals…" status lines. Multi-turn context lives in a LangGraph checkpointer — Postgres-backed in production, in-memory locally.
 
