@@ -4,7 +4,7 @@ import Turnstile, { TURNSTILE_ENABLED } from './Turnstile'
 
 type Mode = 'login' | 'register' | 'reset'
 
-// Set after any successful sign-in or sign-up. A first-time visitor lands on
+// Set after sign-in or when signup leads to sign-in. A first-time visitor lands on
 // "Create account"; a returning one lands on "Sign in". Either way there is one
 // primary button.
 const RETURNING_KEY = 'bourse-returning'
@@ -24,6 +24,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  const [afterSignup, setAfterSignup] = useState(false)
   const [loading, setLoading] = useState(false)
   const [captchaToken, setCaptchaToken] = useState('')
   // Turnstile tokens are single-use; bumping this remounts the widget for a fresh one.
@@ -31,6 +32,7 @@ export default function LoginPage() {
 
   function switchMode(next: Mode) {
     setMode(next)
+    setAfterSignup(false)
     setError('')
     setSuccess('')
   }
@@ -56,6 +58,7 @@ export default function LoginPage() {
       if (mode === 'reset') {
         const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
           redirectTo: window.location.origin,
+          ...options,
         })
         if (error) {
           setError(error.message)
@@ -64,16 +67,19 @@ export default function LoginPage() {
         }
       } else if (mode === 'register') {
         const { data, error } = await supabase.auth.signUp({ email: cleanEmail, password, options })
-        if (error) {
+        const duplicate = error?.code === 'user_already_exists' || error?.code === 'email_exists'
+          || error?.message === 'User already registered'
+        if (error && !duplicate) {
           setError(error.message)
         } else {
           markReturning()
-          if (data.user && !data.session) {
-            // Supabase project has email confirmation enabled — user must verify
-            // before they can sign in. Switch mode so the next action is clear.
-            setSuccess(`Account created. Check ${cleanEmail} for a confirmation link, then sign in.`)
+          if (!data?.session) {
+            // Supabase can mask repeat signups as pending confirmations.
+            // Give both groups the same guidance without disclosing membership.
+            setEmail(cleanEmail)
             setPassword('')
             setMode('login')
+            setAfterSignup(true)
           }
         }
       } else {
@@ -109,12 +115,13 @@ export default function LoginPage() {
         </div>
 
         <h1 className="auth-headline">
-          {isReset ? 'Reset your password' : isRegister ? 'Create your account' : 'Welcome back'}
+          {isReset ? 'Reset your password' : isRegister ? 'Create your account' : afterSignup ? 'Sign in' : 'Welcome back'}
         </h1>
-        <p className="auth-pitch">
+        <p className="auth-pitch" aria-live="polite">
           {isReset
             ? 'Enter your email to receive a password reset link.'
             : isRegister ? 'Research stocks, compare companies and follow your watchlist in one place.'
+            : afterSignup ? 'Already registered? Sign in with your existing password. For a new account, check your email for a confirmation link first.'
             : 'Sign in to pick up your research where you left off.'}
         </p>
 
@@ -125,7 +132,13 @@ export default function LoginPage() {
             type="email"
             placeholder="Email address"
             value={email}
-            onChange={e => setEmail(e.target.value)}
+            onChange={e => {
+              setEmail(e.target.value)
+              setAfterSignup(false)
+              setSuccess('')
+              setError('')
+            }}
+            readOnly={loading}
             className="auth-input"
             autoComplete="email"
             maxLength={254}
@@ -153,13 +166,13 @@ export default function LoginPage() {
 
           {mode === 'login' && (
             <div className="auth-forgot-row">
-              <button type="button" className="auth-link auth-forgot" onClick={() => switchMode('reset')}>
+              <button type="button" className="auth-link auth-forgot" disabled={loading} onClick={() => switchMode('reset')}>
                 Forgot password?
               </button>
             </div>
           )}
 
-          {!isReset && TURNSTILE_ENABLED && <Turnstile key={captchaKey} onToken={setCaptchaToken} />}
+          {TURNSTILE_ENABLED && <Turnstile key={captchaKey} onToken={setCaptchaToken} />}
 
           <div aria-live="polite">
             {success && <p className="auth-success">{success}</p>}
@@ -175,14 +188,14 @@ export default function LoginPage() {
           {isReset ? (
             <>
               Remembered your password?{' '}
-              <button type="button" className="auth-link" onClick={() => switchMode('login')}>
+              <button type="button" className="auth-link" disabled={loading} onClick={() => switchMode('login')}>
                 Back to sign in
               </button>
             </>
           ) : (
             <>
               {isRegister ? 'Already have an account?' : 'New to Bourse?'}{' '}
-              <button type="button" className="auth-link" onClick={() => switchMode(isRegister ? 'login' : 'register')}>
+              <button type="button" className="auth-link" disabled={loading} onClick={() => switchMode(isRegister ? 'login' : 'register')}>
                 {isRegister ? 'Sign in' : 'Create an account'}
               </button>
             </>
