@@ -44,6 +44,22 @@ def test_history_uses_session_price_instead_of_final_hourly_trade(offline, monke
         fallback_quote('NGL')
 
 
+def test_cnbc_recovers_regular_close_without_using_after_hours_price(offline):
+    offline.return_value = response({'FormattedQuoteResult': {'FormattedQuote': [{
+        'symbol': 'NGL', 'name': 'NGL Energy Partners LP', 'currencyCode': 'USD',
+        'code': 0, 'curmktstatus': 'REG_MKT', 'last': '17.29', 'last_time': '2026-12-28',
+        'previous_day_closing': '15.39', 'volume': '436,117',
+        'ExtendedMktQuote': {'type': 'POST_MKT_PREV', 'last': '16.50', 'change': '-0.79',
+                             'last_time': '2026-12-29T16:03:30.517-0500'},
+    }]}})
+    q = market_data.lookup_stock_overview('NGL')
+    assert q['price'] == 17.29 and q['previousClose'] == 15.39 and q['volume'] == 436117
+    assert q['quoteDate'] == '2026-12-29' and q['quoteTime'] is None
+    assert q['quoteSource'] == 'CNBC'
+    assert get_stock_price('ngl') == 17.29
+    offline.assert_called_once()
+
+
 def test_nasdaq_uses_regular_close_during_extended_hours(offline):
     offline.return_value = response({'data': {
         'symbol': 'NGL', 'marketStatus': 'Global Trading Session',
@@ -55,7 +71,7 @@ def test_nasdaq_uses_regular_close_during_extended_hours(offline):
     assert q['price'] == 17.29 and q['previousClose'] == 15.39
     assert q['quoteTime'] == '2026-12-29T21:00:00Z' and q['quoteSource'] == 'Nasdaq'
     assert get_stock_price('ngl') == 17.29
-    offline.assert_called_once()
+    assert offline.call_count == 2
 
 
 def test_nasdaq_date_only_has_no_invented_time(offline):
@@ -77,7 +93,7 @@ def test_non_us_chart_price_with_currency(offline):
 
 
 def test_bad_symbol_and_outage_are_distinct(offline):
-    offline.side_effect = [response({'data': None}), response({'chart': {'error': {'code': 'Not Found'}}}, 404)]
+    offline.side_effect = [response({}), response({'data': None}), response({'chart': {'error': {'code': 'Not Found'}}}, 404)]
     assert fallback_quote('APPLE') is None
     offline.side_effect = httpx.ReadTimeout('unavailable')
     with pytest.raises(QuoteUnavailable):
@@ -86,6 +102,7 @@ def test_bad_symbol_and_outage_are_distinct(offline):
 
 def test_mismatched_symbols_or_missing_price_never_return_a_quote(offline):
     offline.side_effect = [
+        response({'FormattedQuoteResult': {'FormattedQuote': [{'symbol': 'MSFT', 'code': 0}]}}),
         response({'data': {'symbol': 'MSFT', 'primaryData': {'lastSalePrice': '$100'}}}),
         response({'chart': {'result': [{'meta': {'symbol': 'AAPL', 'currency': 'USD', 'chartPreviousClose': 100}}]}}),
     ]

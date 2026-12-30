@@ -2,7 +2,8 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { C1Chat, ThemeProvider, useThreadListManager, useThreadManager } from '@thesysai/genui-sdk'
 import { supabase, authedFetch } from './supabase'
 import { chatProcessMessage } from './chatApi'
-import { addToWatchlist, fetchWatchlist, removeFromWatchlist, type DiscoverStory } from './marketApi'
+import { addToWatchlist, removeFromWatchlist, type DiscoverStory } from './marketApi'
+import { createWatchlistReader } from './watchlistReader'
 import SettingsPage from './SettingsPage'
 import MarketsView from './views/MarketsView'
 import StockProfileView from './views/StockProfileView'
@@ -387,15 +388,16 @@ export default function ChatPage({ user, onLogout }: Props) {
     }
   }, [fetchThreads])
 
+  const [watchlist] = useState(createWatchlistReader)
+  const loadWatchlist = useCallback(async () => {
+    const items = await watchlist.load()
+    setWatchlistTickers(new Set(items.map(i => i.ticker)))
+    return items
+  }, [watchlist])
+
   useEffect(() => {
-    let active = true
-    fetchWatchlist()
-      .then(items => {
-        if (active) setWatchlistTickers(new Set(items.map(i => i.ticker)))
-      })
-      .catch(() => {})
-    return () => { active = false }
-  }, [])
+    void Promise.resolve().then(loadWatchlist).catch(() => {})
+  }, [loadWatchlist])
 
   // The markets table, drawer and profile can all star the same ticker.
   const pendingWrites = useRef(new Map<string, Promise<void>>())
@@ -407,6 +409,7 @@ export default function ChatPage({ user, onLogout }: Props) {
     const write = (add ? addToWatchlist(clean) : removeFromWatchlist(clean))
       .then(result => {
         if (!result.ok) throw new Error('Watchlist is temporarily unavailable.')
+        watchlist.invalidate()
         setWatchlistTickers(prev => {
           const next = new Set(prev)
           if (add) next.add(clean)
@@ -417,7 +420,7 @@ export default function ChatPage({ user, onLogout }: Props) {
       .finally(() => pendingWrites.current.delete(clean))
     pendingWrites.current.set(clean, write)
     return write
-  }, [watchlistTickers])
+  }, [watchlistTickers, watchlist])
 
   const addWatchlistTicker = useCallback((sym: string) => updateWatchlist(sym, true), [updateWatchlist])
   const removeWatchlistTicker = useCallback((sym: string) => updateWatchlist(sym, false), [updateWatchlist])
@@ -799,6 +802,7 @@ export default function ChatPage({ user, onLogout }: Props) {
             />
           ) : view === 'watchlist' ? (
             <WatchlistView
+              loadWatchlist={loadWatchlist}
               onAddTicker={addWatchlistTicker}
               onRemoveTicker={removeWatchlistTicker}
               onOpenStock={openStock}

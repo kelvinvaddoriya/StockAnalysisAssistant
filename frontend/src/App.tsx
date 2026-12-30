@@ -171,6 +171,7 @@ function App() {
             </div>
           }>
             <ChatPage
+              key={user.id}
               user={{ email: user.email ?? '', id: user.id }}
               onLogout={() => { void supabase.auth.signOut() }}
             />

@@ -64,6 +64,37 @@ def _nasdaq(data, ticker):
     return info
 
 
+def _cnbc(payload, ticker):
+    row = payload['FormattedQuoteResult']['FormattedQuote'][0]
+    if row.get('code') != 0 or row.get('symbol') != ticker or row.get('currencyCode') != 'USD':
+        return None
+    price = _number(row.get('last'))
+    if price is None or price <= 0 or row.get('curmktstatus') != 'REG_MKT':
+        return None
+    session = datetime.fromisoformat(row['last_time'])
+    eastern = ZoneInfo('America/New_York')
+    day = session.astimezone(eastern).date() if session.tzinfo else session.date()
+    # A date-only label can lag by a trading day. Accept a newer post-market
+    # date only when its change independently confirms the regular close.
+    extended = row.get('ExtendedMktQuote') or {}
+    if not session.tzinfo and (extended.get('type') or '').startswith('POST_MKT'):
+        trade = _number(extended.get('last'))
+        delta = _number(extended.get('change'))
+        if trade is not None and delta is not None and math.isclose(trade - delta, price, abs_tol=0.005):
+            stamp = datetime.fromisoformat(extended['last_time'])
+            if stamp.tzinfo:
+                day = max(day, stamp.astimezone(eastern).date())
+    return {
+        'symbol': ticker, 'longName': row.get('name'), 'exchange': row.get('exchange'),
+        'quoteSource': 'CNBC', 'currency': 'USD', 'regularMarketPrice': price,
+        'quoteDate': day.isoformat(), 'regularMarketTime': int(session.timestamp()) if session.tzinfo else None,
+        'regularMarketPreviousClose': _number(row.get('previous_day_closing')),
+        'regularMarketOpen': _number(row.get('open')), 'regularMarketVolume': _number(row.get('volume')),
+        'regularMarketDayLow': _number(row.get('low')), 'regularMarketDayHigh': _number(row.get('high')),
+        'fiftyTwoWeekLow': _number(row.get('yrloprice')), 'fiftyTwoWeekHigh': _number(row.get('yrhiprice')),
+    }
+
+
 def _session_quote(meta, ticker, source):
     price = _number(meta.get('regularMarketPrice'))
     if meta.get('symbol') != ticker or not meta.get('currency') or price is None or price <= 0:
@@ -116,6 +147,15 @@ def fallback_quote(ticker: str) -> dict | None:
     headers = {'User-Agent': 'Bourse/2.0 stock research'}
     with httpx.Client(timeout=4, headers=headers) as client:
         if re.fullmatch(r'[A-Z]{1,5}', ticker):
+            try:
+                res = client.get('https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol',
+                                 params={'symbols': ticker, 'requestMethod': 'quick', 'noform': 1,
+                                         'exthrs': 1, 'output': 'json'})
+                info = _cnbc(res.raise_for_status().json(), ticker)
+                if info:
+                    return info
+            except (httpx.HTTPError, KeyError, ValueError, IndexError, TypeError, AttributeError) as exc:
+                log.info('CNBC quote unavailable for %s (%s)', ticker, type(exc).__name__)
             try:
                 res = client.get(f'https://api.nasdaq.com/api/quote/{ticker}/info', params={'assetclass': 'stocks'})
                 info = _nasdaq(res.raise_for_status().json().get('data') or {}, ticker)

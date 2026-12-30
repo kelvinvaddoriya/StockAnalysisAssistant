@@ -38,7 +38,7 @@ use the default. If C1 reports an unavailable model, the desk retries in plain
 text using its existing OpenAI specialist model.
 
 If Yahoo's full profile is unavailable, the backend uses regular-session
-metadata from price history, then Nasdaq for US stocks and the direct Yahoo
+metadata from price history, then CNBC and Nasdaq for US stocks and the direct Yahoo
 chart feed. These sources provide regular-session quotes
 with limited metadata. The profile labels the source and leaves missing
 fundamentals blank. A temporary outage returns HTTP 503 for the overview.

@@ -11,11 +11,13 @@ import {
 } from '../marketApi'
 
 export default function WatchlistView({
+  loadWatchlist = fetchWatchlist,
   onAddTicker,
   onRemoveTicker,
   onOpenStock,
   onBriefWatchlist,
 }: {
+  loadWatchlist?: typeof fetchWatchlist
   onAddTicker: (symbol: string) => Promise<void>
   onRemoveTicker: (symbol: string) => Promise<void>
   onOpenStock: (symbol: string) => void
@@ -35,7 +37,7 @@ export default function WatchlistView({
           setLoading(true)
           setError('')
         }
-        return fetchWatchlist()
+        return loadWatchlist()
       })
       .then(data => {
         if (!cancelled) setEntries(data)
@@ -47,7 +49,7 @@ export default function WatchlistView({
         if (!cancelled) setLoading(false)
       })
     return () => { cancelled = true }
-  }, [])
+  }, [loadWatchlist])
 
   async function changeEntry(sym: string, add: boolean, verify = false) {
     if (loading || writing.current || entries.some(e => e.ticker === sym) === add) return
@@ -58,7 +60,7 @@ export default function WatchlistView({
       if (add) {
         if (verify) await fetchStockOverview(sym)
         await onAddTicker(sym)
-        setEntries(await fetchWatchlist())
+        setEntries(await loadWatchlist())
       } else {
         await onRemoveTicker(sym)
         setEntries(prev => prev.filter(e => e.ticker !== sym))
