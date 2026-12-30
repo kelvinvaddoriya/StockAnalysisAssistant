@@ -10,6 +10,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from db_reads import execute_select
 from quote_fallback import QuoteUnavailable
 from market_data import (
     ALLOWED_PRESETS,
@@ -101,12 +102,11 @@ def _handle_list_watchlist(db, user_id: str):
     if not db:
         return []
     try:
-        res = (
+        res = execute_select(
             db.table('watchlist')
             .select('ticker, notes, created_at')
             .eq('user_id', user_id)
             .order('created_at', desc=True)
-            .execute()
         )
         rows = res.data or []
     except Exception as e:

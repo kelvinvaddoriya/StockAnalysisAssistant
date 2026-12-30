@@ -74,6 +74,7 @@ export default function WatchlistView({
     }
   }
 
+  const hasTargets = entries.some(({ quote }) => quote?.targetMeanPrice != null)
   return (
     <div className="view-scroll">
       <div className="view-inner">
@@ -122,7 +123,7 @@ export default function WatchlistView({
                   <th className="num">Day %</th>
                   <th className="num">Market Cap</th>
                   <th className="num">P/E</th>
-                  <th className="num">Target Upside</th>
+                  {hasTargets && <th className="num">Target Upside</th>}
                   <th className="num"></th>
                 </tr>
               </thead>
@@ -130,9 +131,8 @@ export default function WatchlistView({
                 {entries.map(entry => {
                   const q = entry.quote
                   const movement = q?.changePercent == null ? '' : q.changePercent >= 0 ? 'up' : 'down'
-                  const target = q?.targetMeanPrice ?? q?.nasdaqOneYearTarget
-                  const upside = target && q?.price
-                    ? ((target - q.price) / q.price) * 100
+                  const upside = q?.targetMeanPrice && q?.price
+                    ? ((q.targetMeanPrice - q.price) / q.price) * 100
                     : null
                   return (
                     <tr key={entry.ticker}>
@@ -150,10 +150,11 @@ export default function WatchlistView({
                       </td>
                       <td className="num"><span className="mobile-metric">Market cap</span>{formatCompactNumber(q?.marketCap)}</td>
                       <td className="num"><span className="mobile-metric">P/E</span>{formatRatio(q?.trailingPE)}</td>
-                      <td className={`num ${upside == null ? '' : upside >= 0 ? 'up' : 'down'}`}>
-                        <span className="mobile-metric">Target upside</span>{formatSignedPercent(upside)}
-                        {q?.nasdaqOneYearTarget && !q.targetMeanPrice && <sup>*</sup>}
-                      </td>
+                      {hasTargets && (
+                        <td className={`num ${upside == null ? '' : upside >= 0 ? 'up' : 'down'}`}>
+                          <span className="mobile-metric">Target upside</span>{formatSignedPercent(upside)}
+                        </td>
+                      )}
                       <td className="num">
                         <button
                           type="button"
@@ -171,8 +172,8 @@ export default function WatchlistView({
             </table>
           </div>
         )}
-        {entries.some(({ quote }) => quote?.nasdaqOneYearTarget && !quote.targetMeanPrice) && (
-          <p className="view-sub">* Based on Nasdaq’s one-year target. Other targets use Yahoo’s analyst average.</p>
+        {!loading && !error && entries.length > 0 && !hasTargets && (
+          <p className="view-sub">Analyst targets are currently unavailable for these stocks.</p>
         )}
       </div>
     </div>

@@ -24,6 +24,7 @@ from supabase import create_client, Client as SupabaseClient
 
 # The multi-agent "analyst desk" — supervisor → specialists → synthesizer.
 from agents.state import SUPERVISOR, SYNTHESIZER
+from db_reads import execute_select
 from market_data import quote_fallback_healthy
 from routes_market import create_market_router
 
@@ -388,13 +389,12 @@ def list_chats(user: dict = Depends(require_user)):
     if not db:
         return []
     try:
-        result = (
+        result = execute_select(
             db.table('chats')
             .select('id, title, updated_at')
             .eq('user_id', user['id'])
             .order('updated_at', desc=True)
             .limit(50)
-            .execute()
         )
         return [
             {'thread_id': r['id'], 'title': r['title'], 'updated_at': r['updated_at']}

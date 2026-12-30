@@ -82,10 +82,18 @@ describe('watchlist writes', () => {
   })
 })
 
-it('labels Nasdaq upside separately from the analyst average', async () => {
-  const quote = { price: 100, nasdaqOneYearTarget: 125, targetMeanPrice: null } as StockOverview
+it('explains unavailable targets without an empty column', async () => {
+  const quote = { price: 100, targetMeanPrice: null } as StockOverview
   vi.mocked(fetchWatchlist).mockResolvedValue([{ ...entry, quote }])
   mount()
-  expect(await screen.findByText(/Nasdaq’s one-year target/)).toBeInTheDocument()
+  expect(await screen.findByText(/Analyst targets are currently unavailable/)).toBeInTheDocument()
+  expect(screen.queryByText('Target Upside')).not.toBeInTheDocument()
+})
+
+it('retains analyst upside when a target is available', async () => {
+  const quote = { price: 100, targetMeanPrice: 125 } as StockOverview
+  vi.mocked(fetchWatchlist).mockResolvedValue([{ ...entry, quote }])
+  mount()
+  expect(await screen.findByText('Target Upside')).toBeInTheDocument()
   expect(formatSignedPercent).toHaveBeenCalledWith(25)
 })

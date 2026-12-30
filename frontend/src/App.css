@@ -1499,12 +1499,12 @@ input:not([type="range"]):focus, select:focus { outline: 2px solid var(--accent)
   .watch-table tr :is(th,td):nth-child(4) { min-width: 55px; }
   .watch-table th:nth-child(n+5):nth-child(-n+7) { display: none; }
   .watch-table td:last-child { grid-column: 4; grid-row: 1; }
-  .watch-table tr td:nth-child(n+5):nth-child(-n+7) {
+  .watch-table tr td:nth-child(n+5):nth-child(-n+7):not(:last-child) {
     padding-top: 6px;
     text-align: left;
     font-size: 12px;
   }
-  .watch-table td:nth-child(7) { grid-column: 3 / 5; }
+  .watch-table td:nth-child(7):not(:last-child) { grid-column: 3 / 5; }
   .watch-table .mobile-metric { display: block; color: var(--ink-2); font-size: 11px; margin-bottom: 2px; }
   .watch-table .ticker-link { width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .watch-table .mobile-company { max-width: 100%; }

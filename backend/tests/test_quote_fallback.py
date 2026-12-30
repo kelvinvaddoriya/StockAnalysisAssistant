@@ -110,40 +110,27 @@ def test_mismatched_symbols_or_missing_price_never_return_a_quote(offline):
         fallback_quote('AAPL')
 
 
-def test_throttled_watchlist_uses_cnbc_then_cached_distinct_nasdaq_target(offline):
+def test_throttled_watchlist_uses_cnbc_without_another_yahoo_request(offline):
     cnbc = response({'FormattedQuoteResult': {'FormattedQuote': [{
         'symbol': 'NVDA', 'currencyCode': 'USD', 'code': 0, 'curmktstatus': 'REG_MKT',
         'last': '125', 'last_time': '2026-12-30T10:40:05.057-0500', 'previous_day_closing': '120',
         'mktcapView': '3.304T', 'pe': '14.79', 'fpe': '9.52',
     }]}})
-    offline.side_effect = [cnbc, response({'data': {
-        'symbol': 'NVDA', 'summaryData': {'OneYrTarget': {'value': '$220.00'}},
-    }}), cnbc]
-    for _ in range(2):
-        quote, = market_data.get_quotes_batch(['NVDA', 'nvda'])
-        assert quote['marketCap'] == 3_304_000_000_000
-        assert quote['trailingPE'] == 14.79 and quote['forwardPE'] == 9.52
-        assert quote['price'] == 125 and quote['quoteSource'] == 'CNBC'
-        assert quote['nasdaqOneYearTarget'] == 220 and quote['targetMeanPrice'] is None
-        market_data._quote_info.cache_clear()
-    assert offline.call_count == 3
+    offline.return_value = cnbc
+    quote, = market_data.get_quotes_batch(['NVDA', 'nvda'])
+    assert quote['marketCap'] == 3_304_000_000_000
+    assert quote['trailingPE'] == 14.79 and quote['forwardPE'] == 9.52
+    assert quote['price'] == 125 and quote['quoteSource'] == 'CNBC'
+    assert quote['targetMeanPrice'] is None
+    offline.assert_called_once()
     yf.Ticker.assert_called_once_with('NVDA')
 
 
-@pytest.mark.parametrize('symbol, value', [('AMD', '$150'), ('NVDA', '€150'), ('NVDA', '$0'), ('NVDA', 'N/A')])
-def test_nasdaq_rejects_mismatched_target(offline, symbol, value):
-    from quote_fallback import nasdaq_target
-    offline.return_value = response({'data': {
-        'symbol': symbol, 'summaryData': {'OneYrTarget': {'value': value}},
-    }})
-    assert nasdaq_target('NVDA') is None
-
-
-def test_target_timeout_keeps_the_valid_quote(offline):
-    offline.side_effect = [response({'FormattedQuoteResult': {'FormattedQuote': [{
+def test_cnbc_preserves_negative_earnings_and_cap_units(offline):
+    offline.return_value = response({'FormattedQuoteResult': {'FormattedQuote': [{
         'symbol': 'INTC', 'currencyCode': 'USD', 'code': 0, 'curmktstatus': 'REG_MKT',
         'last': '55', 'last_time': '2026-12-30', 'mktcapView': '303.5B', 'pe': '-23.83',
-    }]}}), httpx.ReadTimeout('unavailable')]
+    }]}})
     quote, = market_data.get_quotes_batch(['INTC'])
-    assert quote['price'] == 55 and quote['nasdaqOneYearTarget'] is None
+    assert quote['price'] == 55
     assert quote['marketCap'] == 303_500_000_000 and quote['trailingPE'] == -23.83

@@ -72,26 +72,6 @@ def _market_cap(raw):
     return amount * scale[match[2]] if amount and amount > 0 else None
 
 
-def nasdaq_target(ticker):
-    """Nasdaq's one-year target is distinct from Yahoo's analyst mean."""
-    if not re.fullmatch(r'[A-Z]{1,5}', ticker):
-        return None
-    try:
-        with httpx.Client(timeout=1.5, headers={'User-Agent': 'Bourse/2.0 stock research'}) as client:
-            response = client.get(f'https://api.nasdaq.com/api/quote/{ticker}/summary',
-                                  params={'assetclass': 'stocks'})
-            data = response.raise_for_status().json()['data']
-            if data['symbol'] != ticker:
-                return None
-            value = data['summaryData']['OneYrTarget']['value']
-            price = _number(value)
-            if str(value).startswith('$') and price and price > 0:
-                return price
-    except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError) as exc:
-        log.info('Nasdaq target unavailable for %s (%s)', ticker, type(exc).__name__)
-    return None
-
-
 def _cnbc(payload, ticker):
     row = payload['FormattedQuoteResult']['FormattedQuote'][0]
     if row.get('code') != 0 or row.get('symbol') != ticker or row.get('currencyCode') != 'USD':

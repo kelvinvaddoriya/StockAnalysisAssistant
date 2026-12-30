@@ -492,3 +492,26 @@ def test_concurrent_first_chats_share_one_graph(monkeypatch):
         results = list(pool.map(lambda _: main._get_desk(), range(4)))
     assert all(graph is factory.return_value for graph in results)
     factory.assert_called_once_with(main.checkpointer)
+
+
+@pytest.mark.parametrize('path', ['/api/chats', '/api/watchlist'])
+def test_first_reads_recover_once_from_disconnect(client, monkeypatch, path):
+    import httpx
+    import main
+    db = MagicMock()
+    query = db.table.return_value
+    for method in ('select', 'eq', 'order', 'limit'):
+        getattr(query, method).return_value = query
+    monkeypatch.setattr(main, 'db', db)
+    query.execute.side_effect = [httpx.RemoteProtocolError('Server disconnected'), MagicMock(data=[])]
+    assert client.get(path).status_code == 200
+    assert query.execute.call_count == 2
+    query.eq.assert_called_once_with('user_id', _fake_user()['id'])
+    query.execute.reset_mock()
+    query.execute.side_effect = httpx.ReadError('disconnected')
+    assert client.get(path).status_code == 503
+    assert query.execute.call_count == 2
+    query.execute.reset_mock()
+    query.execute.side_effect = RuntimeError('invalid query')
+    assert client.get(path).status_code == 503
+    query.execute.assert_called_once()
