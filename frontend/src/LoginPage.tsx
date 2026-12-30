@@ -84,7 +84,7 @@ export default function LoginPage() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       if (msg.includes('fetch') || msg.includes('network') || msg.includes('Failed')) {
-        setError('Cannot reach Supabase — project may be paused. Check your Supabase dashboard.')
+        setError('We could not connect. Check your connection and try again.')
       } else {
         setError(msg || 'Something went wrong')
       }
@@ -104,31 +104,22 @@ export default function LoginPage() {
     <div className="auth-bg">
       <main className="auth-card">
         <div className="auth-brand">
-          <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
-            <circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" strokeWidth="1" />
-            <path
-              d="M9 22 L 9 10 L 16 18 L 23 10 L 23 22"
-              fill="none" stroke="currentColor" strokeWidth="1.4"
-              strokeLinecap="round" strokeLinejoin="round"
-            />
-          </svg>
-          <div>
-            <div className="auth-brand-word">Bourse</div>
-            <span className="auth-brand-tag">equity briefing</span>
-          </div>
+          <img src="/favicon.svg" width="32" height="32" alt="" />
+          <span className="auth-brand-word">Bourse</span>
         </div>
 
         <h1 className="auth-headline">
-          {isReset ? 'Reset your password.' : 'Ask about any stock in plain English.'}
+          {isReset ? 'Reset your password' : isRegister ? 'Create your account' : 'Welcome back'}
         </h1>
         <p className="auth-pitch">
           {isReset
-            ? 'Enter the email address on your account and we will send you a reset link.'
-            : 'An AI analyst desk pulls live prices, fundamentals and news, then gives you one clear briefing with charts.'}
+            ? 'Enter your email to receive a password reset link.'
+            : isRegister ? 'Research stocks, compare companies and follow your watchlist in one place.'
+            : 'Sign in to pick up your research where you left off.'}
         </p>
 
         <form onSubmit={handleSubmit} className="auth-form">
-          <label className="sr-only" htmlFor="auth-email">Email address</label>
+          <label className="auth-label" htmlFor="auth-email">Email address</label>
           <input
             id="auth-email"
             type="email"
@@ -143,7 +134,7 @@ export default function LoginPage() {
           />
           {!isReset && (
             <>
-              <label className="sr-only" htmlFor="auth-password">Password</label>
+              <label className="auth-label" htmlFor="auth-password">Password</label>
               <input
                 id="auth-password"
                 type="password"

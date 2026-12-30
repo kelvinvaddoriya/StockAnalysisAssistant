@@ -20,6 +20,16 @@ import {
 
 type CalcTab = 'dcf' | 'wacc' | 'multiples' | 'cagr'
 
+// A missing company figure stays blank until entered. Only the standalone
+// example uses sample financials. Rates and peer benchmarks are assumptions.
+function companyInput(overview: StockOverview | null | undefined, value: number | null | undefined, example: number) {
+  return overview ? value ?? NaN : example
+}
+
+function inputValue(value: number, scale = 1) {
+  return Number.isFinite(value) ? Number((value / scale).toFixed(6)) : ''
+}
+
 function dcfDefaults(ov?: StockOverview | null): DcfInputs {
   if (!ov) {
     return {
@@ -35,10 +45,10 @@ function dcfDefaults(ov?: StockOverview | null): DcfInputs {
     }
   }
   return {
-    freeCashFlow: ov.freeCashflow ?? 1_000_000_000,
-    sharesOutstanding: ov.sharesOutstanding ?? 100_000_000,
-    cash: ov.totalCash ?? 0,
-    debt: ov.totalDebt ?? 0,
+    freeCashFlow: ov.freeCashflow ?? NaN,
+    sharesOutstanding: ov.sharesOutstanding ?? NaN,
+    cash: ov.totalCash ?? NaN,
+    debt: ov.totalDebt ?? NaN,
     currentPrice: ov.price,
     growthRatePct: 10,
     terminalGrowthPct: 2.5,
@@ -54,21 +64,21 @@ function waccDefaults(ov?: StockOverview | null): WaccInputs {
     equityRiskPremiumPct: 5.0,
     preTaxCostOfDebtPct: 5.5,
     taxRatePct: 21,
-    marketCap: ov?.marketCap ?? 3_000_000_000_000,
-    totalDebt: ov?.totalDebt ?? 95_000_000_000,
+    marketCap: companyInput(ov, ov?.marketCap, 3_000_000_000_000),
+    totalDebt: companyInput(ov, ov?.totalDebt, 95_000_000_000),
   }
 }
 
 function multiplesDefaults(ov?: StockOverview | null): MultiplesInputs {
-  const eps = ov?.price && ov?.trailingPE && ov.trailingPE > 0 ? ov.price / ov.trailingPE : 6.5
+  const eps = ov?.price && ov?.trailingPE && ov.trailingPE > 0 ? ov.price / ov.trailingPE : ov ? NaN : 6.5
   return {
-    currentPrice: ov?.price ?? 220,
-    sharesOutstanding: ov?.sharesOutstanding ?? 15_000_000_000,
-    cash: ov?.totalCash ?? 60_000_000_000,
-    debt: ov?.totalDebt ?? 95_000_000_000,
+    currentPrice: companyInput(ov, ov?.price, 220),
+    sharesOutstanding: companyInput(ov, ov?.sharesOutstanding, 15_000_000_000),
+    cash: companyInput(ov, ov?.totalCash, 60_000_000_000),
+    debt: companyInput(ov, ov?.totalDebt, 95_000_000_000),
     eps: Number(eps.toFixed(2)),
-    ebitda: ov?.ebitda ?? 130_000_000_000,
-    revenue: ov?.totalRevenue ?? 390_000_000_000,
+    ebitda: companyInput(ov, ov?.ebitda, 130_000_000_000),
+    revenue: companyInput(ov, ov?.totalRevenue, 390_000_000_000),
     peerPe: 28,
     peerEvEbitda: 20,
     peerPs: 7,
@@ -83,6 +93,7 @@ export default function CalculatorsView({
   const [tab, setTab] = useState<CalcTab>('dcf')
   const [loadedTicker, setLoadedTicker] = useState(initialOverview?.symbol ?? '')
   const [currency, setCurrency] = useState(initialOverview?.currency ?? 'USD')
+  const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
 
   const [dcf, setDcf] = useState<DcfInputs>(() => dcfDefaults(initialOverview))
@@ -97,6 +108,7 @@ export default function CalculatorsView({
   const [cagrAnnualAdd, setCagrAnnualAdd] = useState(1200)
 
   async function handleLoadTicker(sym: string) {
+    setLoading(true)
     setLoadError('')
     try {
       const ov = await fetchStockOverview(sym)
@@ -107,29 +119,37 @@ export default function CalculatorsView({
       setMult(multiplesDefaults(ov))
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : `Could not load ${sym}`)
+    } finally {
+      setLoading(false)
     }
   }
 
-  const dcfRes = calculateDcf(dcf)
-  const sensitivity = dcfRes.valid ? calculateDcfSensitivity(dcf) : null
-  const waccRes = calculateWacc(wacc)
-  const multRes = calculateMultiplesValuation(mult)
-  const cagrRes = calculateCagr(
+  const compact = (value: number) => formatCompactNumber(value, currency === 'USD' ? '$' : currency + ' ')
+  const missing = <div role="status" className="view-empty">Check the required figures. Enter a positive share count or market cap where applicable.</div>
+  const dcfRes = Object.values(dcf).every(Number.isFinite) ? calculateDcf(dcf) : null
+  const sensitivity = dcfRes?.valid ? calculateDcfSensitivity(dcf) : null
+  const waccRes = Object.values(wacc).every(Number.isFinite) && wacc.marketCap > 0 && wacc.totalDebt >= 0 ? calculateWacc(wacc) : null
+  const multRes = Object.values(mult).every(Number.isFinite) && mult.sharesOutstanding > 0 ? calculateMultiplesValuation(mult) : null
+  const validYears = Number.isInteger(cagrYears) && cagrYears >= 1 && cagrYears <= 50
+  const validAmounts = Number.isFinite(cagrInitial) && (cagrMode === 'solve-cagr'
+    ? cagrInitial > 0 && cagrTarget > 0
+    : Number.isFinite(cagrRate) && Number.isFinite(cagrAnnualAdd))
+  const cagrRes = validYears && validAmounts ? calculateCagr(
     cagrInitial,
     cagrMode === 'solve-cagr' ? cagrTarget : cagrRate,
     cagrYears,
     cagrMode === 'project-future' ? cagrAnnualAdd : 0,
     cagrMode,
-  )
+  ) : null
 
   return (
     <div className="view-scroll">
       <div className="view-inner">
         <div className="view-head">
           <div>
-            <h2 className="view-title">Valuation &amp; Return Calculators</h2>
+            <h2 className="view-title">Valuation calculators</h2>
             <p className="view-sub">
-              DCF fair value + sensitivity matrix, CAPM WACC, peer multiples, and CAGR models.
+              Explore how different assumptions affect value and returns.
             </p>
           </div>
           <div className="seg-tabs" role="tablist">
@@ -157,20 +177,24 @@ export default function CalculatorsView({
 
         {!initialOverview && tab !== 'cagr' && (
           <div className="panel-card">
-            <div className="calc-section-label">Prefill model inputs from live stock</div>
+            <div className="calc-section-label">Load company financials</div>
             <TickerSearch
               onSelect={handleLoadTicker}
-              placeholder="Load financials for a ticker (e.g. AAPL, MSFT, NVDA)…"
-              buttonLabel="Load"
+              placeholder="Find a stock to load…"
+              disabled={loading}
+              buttonLabel={loading ? 'Loading…' : 'Load'}
               initialValue={loadedTicker}
             />
-            {loadedTicker && (
-              <div className="calc-loaded-note">
-                Prefilled from <strong>{loadedTicker}</strong> ({currency})
-              </div>
-            )}
             {loadError && <div className="inline-err" role="alert">{loadError}</div>}
           </div>
+        )}
+
+        {tab !== 'cagr' && (
+          <p className="model-note">
+            {loadedTicker
+              ? `${loadedTicker} · ${currency}. Enter any missing figures. Rates and benchmarks are editable assumptions.`
+              : 'Example inputs. Load a company or enter your own figures.'}
+          </p>
         )}
 
         {tab === 'dcf' && (
@@ -179,39 +203,39 @@ export default function CalculatorsView({
               <div className="calc-panel">
                 <div className="calc-inputs">
                   <label className="calc-field">
-                    <span>Free Cash Flow ($M)</span>
+                    <span>Free Cash Flow ({currency} M)</span>
                     <input
-                      type="number"
-                      className="calc-num"
-                      value={Math.round(dcf.freeCashFlow / 1e6)}
-                      onChange={e => setDcf(s => ({ ...s, freeCashFlow: Number(e.target.value) * 1e6 }))}
+                      type="number" step="any"
+                      className="calc-num" placeholder="Required"
+                      value={inputValue(dcf.freeCashFlow, 1e6)}
+                      onChange={e => setDcf(s => ({ ...s, freeCashFlow: e.target.valueAsNumber * 1e6 }))}
                     />
                   </label>
                   <label className="calc-field">
                     <span>Shares Outstanding (M)</span>
                     <input
-                      type="number"
-                      className="calc-num"
-                      value={Math.round(dcf.sharesOutstanding / 1e6)}
-                      onChange={e => setDcf(s => ({ ...s, sharesOutstanding: Number(e.target.value) * 1e6 }))}
+                      type="number" step="any"
+                      className="calc-num" placeholder="Required"
+                      value={inputValue(dcf.sharesOutstanding, 1e6)}
+                      onChange={e => setDcf(s => ({ ...s, sharesOutstanding: e.target.valueAsNumber * 1e6 }))}
                     />
                   </label>
                   <label className="calc-field">
-                    <span>Total Cash ($M)</span>
+                    <span>Total Cash ({currency} M)</span>
                     <input
-                      type="number"
-                      className="calc-num"
-                      value={Math.round(dcf.cash / 1e6)}
-                      onChange={e => setDcf(s => ({ ...s, cash: Number(e.target.value) * 1e6 }))}
+                      type="number" step="any"
+                      className="calc-num" placeholder="Required"
+                      value={inputValue(dcf.cash, 1e6)}
+                      onChange={e => setDcf(s => ({ ...s, cash: e.target.valueAsNumber * 1e6 }))}
                     />
                   </label>
                   <label className="calc-field">
-                    <span>Total Debt ($M)</span>
+                    <span>Total Debt ({currency} M)</span>
                     <input
-                      type="number"
-                      className="calc-num"
-                      value={Math.round(dcf.debt / 1e6)}
-                      onChange={e => setDcf(s => ({ ...s, debt: Number(e.target.value) * 1e6 }))}
+                      type="number" step="any"
+                      className="calc-num" placeholder="Required"
+                      value={inputValue(dcf.debt, 1e6)}
+                      onChange={e => setDcf(s => ({ ...s, debt: e.target.valueAsNumber * 1e6 }))}
                     />
                   </label>
                   <label className="calc-field">
@@ -219,9 +243,9 @@ export default function CalculatorsView({
                     <input
                       type="number"
                       step="0.01"
-                      className="calc-num"
-                      value={dcf.currentPrice}
-                      onChange={e => setDcf(s => ({ ...s, currentPrice: Number(e.target.value) }))}
+                      className="calc-num" placeholder="Required"
+                      value={inputValue(dcf.currentPrice)}
+                      onChange={e => setDcf(s => ({ ...s, currentPrice: e.target.valueAsNumber }))}
                     />
                   </label>
                 </div>
@@ -287,7 +311,7 @@ export default function CalculatorsView({
               </div>
 
               <div className="calc-panel">
-                {!dcfRes.valid ? (
+                {!dcfRes ? missing : !dcfRes.valid ? (
                   <div className="inline-err" role="alert">{dcfRes.error}</div>
                 ) : (
                   <>
@@ -309,10 +333,10 @@ export default function CalculatorsView({
                     </div>
 
                     <div className="kpi-meta-grid">
-                      <div><span>PV of 5-Yr FCF</span><strong>{formatCompactNumber(dcfRes.pvCashFlows)}</strong></div>
-                      <div><span>PV of Terminal Value</span><strong>{formatCompactNumber(dcfRes.pvTerminalValue)}</strong></div>
-                      <div><span>Enterprise Value</span><strong>{formatCompactNumber(dcfRes.enterpriseValue)}</strong></div>
-                      <div><span>Equity Value</span><strong>{formatCompactNumber(dcfRes.equityValue)}</strong></div>
+                      <div><span>PV of 5-Yr FCF</span><strong>{compact(dcfRes.pvCashFlows)}</strong></div>
+                      <div><span>PV of Terminal Value</span><strong>{compact(dcfRes.pvTerminalValue)}</strong></div>
+                      <div><span>Enterprise Value</span><strong>{compact(dcfRes.enterpriseValue)}</strong></div>
+                      <div><span>Equity Value</span><strong>{compact(dcfRes.equityValue)}</strong></div>
                     </div>
 
                     <table className="data-table">
@@ -327,8 +351,8 @@ export default function CalculatorsView({
                         {dcfRes.projectedRows.map(r => (
                           <tr key={r.year}>
                             <td>Year {r.year}</td>
-                            <td className="num">{formatCompactNumber(r.fcf)}</td>
-                            <td className="num">{formatCompactNumber(r.discountedFcf)}</td>
+                            <td className="num">{compact(r.fcf)}</td>
+                            <td className="num">{compact(r.discountedFcf)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -380,6 +404,22 @@ export default function CalculatorsView({
         {tab === 'wacc' && (
           <div className="calc-grid">
             <div className="calc-panel">
+              <div className="calc-inputs">
+                <label className="calc-field">
+                  <span>Market cap ({currency} M)</span>
+                  <input type="number" step="any" className="calc-num" placeholder="Required"
+                    value={inputValue(wacc.marketCap, 1e6)}
+                    onChange={e => setWacc(s => ({ ...s, marketCap: e.target.valueAsNumber * 1e6 }))}
+                  />
+                </label>
+                <label className="calc-field">
+                  <span>Total debt ({currency} M)</span>
+                  <input type="number" step="any" className="calc-num" placeholder="Required"
+                    value={inputValue(wacc.totalDebt, 1e6)}
+                    onChange={e => setWacc(s => ({ ...s, totalDebt: e.target.valueAsNumber * 1e6 }))}
+                  />
+                </label>
+              </div>
               <div className="calc-sliders">
                 <label className="slider-row">
                   <div className="slider-head"><span>Risk-Free Rate</span><strong>{wacc.riskFreeRatePct.toFixed(2)}%</strong></div>
@@ -440,6 +480,7 @@ export default function CalculatorsView({
             </div>
 
             <div className="calc-panel">
+              {!waccRes ? missing : (<>
               <div className="kpi-strip">
                 <div className="kpi-card">
                   <span className="kpi-label">Computed WACC</span>
@@ -457,8 +498,8 @@ export default function CalculatorsView({
               <div className="kpi-meta-grid">
                 <div><span>Equity Weight</span><strong>{waccRes.equityWeightPct.toFixed(1)}%</strong></div>
                 <div><span>Debt Weight</span><strong>{waccRes.debtWeightPct.toFixed(1)}%</strong></div>
-                <div><span>Market Cap</span><strong>{formatCompactNumber(wacc.marketCap)}</strong></div>
-                <div><span>Total Debt</span><strong>{formatCompactNumber(wacc.totalDebt)}</strong></div>
+                <div><span>Market Cap</span><strong>{compact(wacc.marketCap)}</strong></div>
+                <div><span>Total Debt</span><strong>{compact(wacc.totalDebt)}</strong></div>
               </div>
               <button
                 type="button"
@@ -470,6 +511,7 @@ export default function CalculatorsView({
               >
                 Apply WACC ({waccRes.waccPct.toFixed(2)}%) to DCF
               </button>
+              </>)}
             </div>
           </div>
         )}
@@ -479,31 +521,54 @@ export default function CalculatorsView({
             <div className="calc-panel">
               <div className="calc-inputs">
                 <label className="calc-field">
+                  <span>Shares outstanding (millions)</span>
+                  <input type="number" step="any" className="calc-num" placeholder="Required"
+                    value={inputValue(mult.sharesOutstanding, 1e6)}
+                    onChange={e => setMult(s => ({ ...s, sharesOutstanding: e.target.valueAsNumber * 1e6 }))}
+                  />
+                </label>
+                <label className="calc-field">
+                  <span>Total cash ({currency} M)</span>
+                  <input type="number" step="any" className="calc-num" placeholder="Required"
+                    value={inputValue(mult.cash, 1e6)}
+                    onChange={e => setMult(s => ({ ...s, cash: e.target.valueAsNumber * 1e6 }))}
+                  />
+                </label>
+                <label className="calc-field">
+                  <span>Total debt ({currency} M)</span>
+                  <input type="number" step="any" className="calc-num" placeholder="Required"
+                    value={inputValue(mult.debt, 1e6)}
+                    onChange={e => setMult(s => ({ ...s, debt: e.target.valueAsNumber * 1e6 }))}
+                  />
+                </label>
+              </div>
+              <div className="calc-inputs">
+                <label className="calc-field">
                   <span>Trailing EPS</span>
                   <input
                     type="number"
                     step="0.01"
-                    className="calc-num"
-                    value={mult.eps}
-                    onChange={e => setMult(s => ({ ...s, eps: Number(e.target.value) }))}
+                    className="calc-num" placeholder="Required"
+                    value={inputValue(mult.eps)}
+                    onChange={e => setMult(s => ({ ...s, eps: e.target.valueAsNumber }))}
                   />
                 </label>
                 <label className="calc-field">
-                  <span>EBITDA ($M)</span>
+                  <span>EBITDA ({currency} M)</span>
                   <input
                     type="number"
-                    className="calc-num"
-                    value={Math.round(mult.ebitda / 1e6)}
-                    onChange={e => setMult(s => ({ ...s, ebitda: Number(e.target.value) * 1e6 }))}
+                    className="calc-num" placeholder="Required"
+                    value={inputValue(mult.ebitda, 1e6)}
+                    onChange={e => setMult(s => ({ ...s, ebitda: e.target.valueAsNumber * 1e6 }))}
                   />
                 </label>
                 <label className="calc-field">
-                  <span>Revenue ($M)</span>
+                  <span>Revenue ({currency} M)</span>
                   <input
                     type="number"
-                    className="calc-num"
-                    value={Math.round(mult.revenue / 1e6)}
-                    onChange={e => setMult(s => ({ ...s, revenue: Number(e.target.value) * 1e6 }))}
+                    className="calc-num" placeholder="Required"
+                    value={inputValue(mult.revenue, 1e6)}
+                    onChange={e => setMult(s => ({ ...s, revenue: e.target.valueAsNumber * 1e6 }))}
                   />
                 </label>
                 <label className="calc-field">
@@ -511,9 +576,9 @@ export default function CalculatorsView({
                   <input
                     type="number"
                     step="0.01"
-                    className="calc-num"
-                    value={mult.currentPrice}
-                    onChange={e => setMult(s => ({ ...s, currentPrice: Number(e.target.value) }))}
+                    className="calc-num" placeholder="Required"
+                    value={inputValue(mult.currentPrice)}
+                    onChange={e => setMult(s => ({ ...s, currentPrice: e.target.valueAsNumber }))}
                   />
                 </label>
               </div>
@@ -555,6 +620,7 @@ export default function CalculatorsView({
             </div>
 
             <div className="calc-panel">
+              {!multRes ? missing : (<>
               <div className="kpi-strip">
                 <div className="kpi-card">
                   <span className="kpi-label">Low Implied</span>
@@ -580,6 +646,7 @@ export default function CalculatorsView({
                 <div><span>Implied via EV/EBITDA ({mult.peerEvEbitda.toFixed(1)}×)</span><strong>{formatCurrency(multRes.evEbitdaFairPrice, currency)}</strong></div>
                 <div><span>Implied via P/S ({mult.peerPs.toFixed(1)}×)</span><strong>{formatCurrency(multRes.psFairPrice, currency)}</strong></div>
               </div>
+              </>)}
             </div>
           </div>
         )}
@@ -608,19 +675,19 @@ export default function CalculatorsView({
                   <span>Initial Investment ($)</span>
                   <input
                     type="number"
-                    className="calc-num"
-                    value={cagrInitial}
-                    onChange={e => setCagrInitial(Number(e.target.value))}
+                    className="calc-num" placeholder="Required"
+                    value={inputValue(cagrInitial)}
+                    onChange={e => setCagrInitial(e.target.valueAsNumber)}
                   />
                 </label>
                 {cagrMode === 'solve-cagr' ? (
                   <label className="calc-field">
                     <span>Ending Value ($)</span>
                     <input
-                      type="number"
-                      className="calc-num"
-                      value={cagrTarget}
-                      onChange={e => setCagrTarget(Number(e.target.value))}
+                      type="number" step="any"
+                      className="calc-num" placeholder="Required"
+                      value={inputValue(cagrTarget)}
+                      onChange={e => setCagrTarget(e.target.valueAsNumber)}
                     />
                   </label>
                 ) : (
@@ -630,18 +697,18 @@ export default function CalculatorsView({
                       <input
                         type="number"
                         step="0.5"
-                        className="calc-num"
-                        value={cagrRate}
-                        onChange={e => setCagrRate(Number(e.target.value))}
+                        className="calc-num" placeholder="Required"
+                        value={inputValue(cagrRate)}
+                        onChange={e => setCagrRate(e.target.valueAsNumber)}
                       />
                     </label>
                     <label className="calc-field">
                       <span>Annual Contribution ($)</span>
                       <input
                         type="number"
-                        className="calc-num"
-                        value={cagrAnnualAdd}
-                        onChange={e => setCagrAnnualAdd(Number(e.target.value))}
+                        className="calc-num" placeholder="Required"
+                        value={inputValue(cagrAnnualAdd)}
+                        onChange={e => setCagrAnnualAdd(e.target.valueAsNumber)}
                       />
                     </label>
                   </>
@@ -652,37 +719,44 @@ export default function CalculatorsView({
                     type="number"
                     min={1}
                     max={50}
-                    className="calc-num"
-                    value={cagrYears}
-                    onChange={e => setCagrYears(Number(e.target.value))}
+                    className="calc-num" placeholder="Required"
+                    value={inputValue(cagrYears)}
+                    onChange={e => setCagrYears(e.target.valueAsNumber)}
                   />
                 </label>
               </div>
             </div>
 
             <div className="calc-panel">
-              <div className="kpi-strip">
-                <div className="kpi-card">
-                  <span className="kpi-label">CAGR</span>
-                  <span className={`kpi-value ${(cagrRes.cagrPct ?? 0) >= 0 ? 'up' : 'down'}`}>
-                    {formatSignedPercent(cagrRes.cagrPct)}
-                  </span>
+              {!cagrRes ? (
+                <div role="status" className="view-empty">
+                  {!validYears ? 'Enter a whole number of years from 1 to 50.'
+                    : cagrMode === 'solve-cagr' ? 'Enter positive initial and ending values.' : 'Enter all three amounts.'}
                 </div>
-                <div className="kpi-card">
-                  <span className="kpi-label">Ending Balance</span>
-                  <span className="kpi-value">{formatCurrency(cagrRes.finalValue)}</span>
+              ) : (<>
+                <div className="kpi-strip">
+                  <div className="kpi-card">
+                    <span className="kpi-label">CAGR</span>
+                    <span className={`kpi-value ${(cagrRes.cagrPct ?? 0) >= 0 ? 'up' : 'down'}`}>
+                      {formatSignedPercent(cagrRes.cagrPct)}
+                    </span>
+                  </div>
+                  <div className="kpi-card">
+                    <span className="kpi-label">Ending Balance</span>
+                    <span className="kpi-value">{formatCurrency(cagrRes.finalValue)}</span>
+                  </div>
+                  <div className="kpi-card">
+                    <span className="kpi-label">Total Return</span>
+                    <span className={`kpi-value ${(cagrRes.totalReturnPct ?? 0) >= 0 ? 'up' : 'down'}`}>
+                      {formatSignedPercent(cagrRes.totalReturnPct)}
+                    </span>
+                  </div>
                 </div>
-                <div className="kpi-card">
-                  <span className="kpi-label">Total Return</span>
-                  <span className={`kpi-value ${(cagrRes.totalReturnPct ?? 0) >= 0 ? 'up' : 'down'}`}>
-                    {formatSignedPercent(cagrRes.totalReturnPct)}
-                  </span>
+                <div className="kpi-meta-grid">
+                  <div><span>Total Contributed</span><strong>{formatCurrency(cagrRes.totalContributed)}</strong></div>
+                  <div><span>Total Gain</span><strong>{formatCurrency(cagrRes.totalGain)}</strong></div>
                 </div>
-              </div>
-              <div className="kpi-meta-grid">
-                <div><span>Total Contributed</span><strong>{formatCurrency(cagrRes.totalContributed)}</strong></div>
-                <div><span>Total Gain</span><strong>{formatCurrency(cagrRes.totalGain)}</strong></div>
-              </div>
+              </>)}
             </div>
           </div>
         )}

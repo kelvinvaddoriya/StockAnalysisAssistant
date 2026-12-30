@@ -1,3 +1,4 @@
+import { Star } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import {
   fetchMovers,
@@ -10,13 +11,13 @@ import {
 } from '../marketApi'
 
 const PRESETS = [
-  { id: 'day_gainers', label: 'Top Gainers' },
-  { id: 'day_losers', label: 'Top Losers' },
-  { id: 'most_actives', label: 'Most Active' },
-  { id: 'undervalued_large_caps', label: 'Undervalued Large' },
-  { id: 'growth_technology_stocks', label: 'Growth Tech' },
-  { id: 'most_shorted_stocks', label: 'Most Shorted' },
-  { id: 'screener', label: 'Custom Screener' },
+  { id: 'day_gainers', label: 'Top gainers' },
+  { id: 'day_losers', label: 'Top losers' },
+  { id: 'most_actives', label: 'Most active' },
+  { id: 'undervalued_large_caps', label: 'Undervalued large caps' },
+  { id: 'growth_technology_stocks', label: 'Growth tech' },
+  { id: 'most_shorted_stocks', label: 'Most shorted' },
+  { id: 'screener', label: 'Custom screener' },
 ] as const
 
 const SECTORS = [
@@ -81,7 +82,10 @@ export default function MarketsView({
         if (!cancelled) setRows(data)
       })
       .catch(err => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load market data')
+        if (!cancelled) {
+          setRows([])
+          setError(err instanceof Error ? err.message : 'Failed to load market data')
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -114,8 +118,8 @@ export default function MarketsView({
       <div className="view-inner">
         <div className="view-head">
           <div>
-            <h2 className="view-title">Markets &amp; Stock Screener</h2>
-            <p className="view-sub">Live daily movers and fundamental screening powered by Yahoo Finance.</p>
+            <h2 className="view-title">Markets</h2>
+            <p className="view-sub">Track daily movers or filter stocks by sector, valuation and performance.</p>
           </div>
         </div>
 
@@ -127,7 +131,11 @@ export default function MarketsView({
               role="tab"
               aria-selected={preset === p.id}
               className={`preset-pill${preset === p.id ? ' active' : ''}`}
-              onClick={() => setPreset(p.id)}
+              onClick={() => {
+                setPreset(p.id)
+                setSortBy(p.id === 'most_actives' ? 'volume' : 'changePercent')
+                setSortAsc(p.id === 'day_losers')
+              }}
             >
               {p.label}
             </button>
@@ -183,7 +191,7 @@ export default function MarketsView({
           <div className="view-empty">No stocks matched these filters.</div>
         ) : (
           <div className="table-scroll">
-            <table className="data-table">
+            <table className="data-table market-table">
               <thead>
                 <tr>
                   <th style={{ width: 32 }}></th>
@@ -235,12 +243,12 @@ export default function MarketsView({
                           aria-label={starred ? `Remove ${row.symbol} from watchlist` : `Add ${row.symbol} to watchlist`}
                           title={starred ? 'Remove from watchlist' : 'Add to watchlist'}
                         >
-                          {starred ? '★' : '☆'}
+                          <Star size={16} fill={starred ? 'currentColor' : 'none'} />
                         </button>
                       </td>
                       <td>
-                        <button type="button" className="ticker-link" onClick={() => onOpenStock(row.symbol)}>
-                          {row.symbol}
+                        <button type="button" className="ticker-link" aria-label={row.symbol} onClick={() => onOpenStock(row.symbol)}>
+                          {row.symbol}<span className="mobile-company">{row.name}</span>
                         </button>
                       </td>
                       <td className="td-name" onClick={() => onOpenStock(row.symbol)}>{row.name}</td>

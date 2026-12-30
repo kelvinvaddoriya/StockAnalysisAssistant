@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { searchTickers, type SearchResult } from '../marketApi'
 
 export default function TickerSearch({
@@ -6,6 +6,7 @@ export default function TickerSearch({
   placeholder = 'Search ticker or company (e.g. AAPL, NVDA, RELIANCE.NS)…',
   buttonLabel = 'Go',
   initialValue = '',
+  clearOnSelect = false,
   disabled = false,
   onUnmatched,
 }: {
@@ -13,9 +14,12 @@ export default function TickerSearch({
   placeholder?: string
   buttonLabel?: string
   initialValue?: string
+  clearOnSelect?: boolean
   disabled?: boolean
   onUnmatched?: (symbol: string) => void
 }) {
+  const dismissed = useRef(false)
+  const listId = useId()
   const requireMatch = Boolean(onUnmatched)
   const [query, setQuery] = useState(initialValue)
   const [searched, setSearched] = useState(false)
@@ -26,7 +30,7 @@ export default function TickerSearch({
 
   useEffect(() => {
     const trimmed = query.trim()
-    if (!trimmed) return
+    if (!trimmed || trimmed === initialValue) return
     let cancelled = false
     const timer = window.setTimeout(() => {
       searchTickers(trimmed, 8)
@@ -34,7 +38,7 @@ export default function TickerSearch({
           if (!cancelled) {
             setSearched(true)
             setResults(items)
-            setOpen(items.length > 0)
+            setOpen(items.length > 0 && !dismissed.current)
             setActiveIdx(-1)
           }
         })
@@ -49,7 +53,7 @@ export default function TickerSearch({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [query])
+  }, [query, initialValue])
 
   useEffect(() => {
     function onDocClick(e: MouseEvent) {
@@ -64,7 +68,8 @@ export default function TickerSearch({
   function commit(symbol: string) {
     const clean = symbol.trim().toUpperCase()
     if (!clean || disabled) return
-    setQuery(requireMatch ? '' : clean)
+    dismissed.current = true
+    setQuery(clearOnSelect ? '' : clean)
     setSearched(false)
     setOpen(false)
     setResults([])
@@ -95,7 +100,9 @@ export default function TickerSearch({
       e.preventDefault()
       setOpen(true)
       setActiveIdx(i => (i <= 0 ? results.length - 1 : i - 1))
-    } else if (e.key === 'Escape') {
+    } else if (e.key === 'Escape' && open) {
+      dismissed.current = true
+      e.stopPropagation()
       setOpen(false)
     } else if (e.key === 'Enter') {
       e.preventDefault()
@@ -108,7 +115,9 @@ export default function TickerSearch({
   }
 
   return (
-    <div className="ticker-search" ref={wrapRef}>
+    <div className="ticker-search" ref={wrapRef} onBlur={e => {
+      if (!e.currentTarget.contains(e.relatedTarget)) { dismissed.current = true; setOpen(false) }
+    }}>
       <div className="ticker-search-row">
         <input
           type="text"
@@ -116,6 +125,7 @@ export default function TickerSearch({
           disabled={disabled}
           value={query}
           onChange={e => {
+            dismissed.current = false
             const next = e.target.value
             setQuery(next)
             setSearched(false)
@@ -123,16 +133,21 @@ export default function TickerSearch({
             setActiveIdx(-1)
             setOpen(false)
           }}
-          onFocus={() => results.length > 0 && setOpen(true)}
+          onFocus={() => { dismissed.current = false; setOpen(results.length > 0) }}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           aria-label="Search stock ticker"
+          role="combobox"
+          aria-expanded={open && results.length > 0}
+          aria-autocomplete="list"
+          aria-controls={open && results.length > 0 ? listId : undefined}
+          aria-activedescendant={open && activeIdx >= 0 ? `${listId}-${activeIdx}` : undefined}
           maxLength={40}
         />
         <button
           type="button"
           className="rbtn ticker-search-btn"
-          disabled={disabled || (needsSelection && !results.length)}
+          disabled={disabled || !query.trim() || (needsSelection && !results.length)}
           onClick={submit}
         >
           {needsSelection && results.length ? 'Choose ticker' : buttonLabel}
@@ -142,12 +157,14 @@ export default function TickerSearch({
         <div role="status">No suggestions. Add will check the exact ticker.</div>
       )}
       {!disabled && open && results.length > 0 && (
-        <ul className="ticker-search-menu" role="listbox">
+        <ul id={listId} className="ticker-search-menu" role="listbox">
           {results.map((r, i) => (
-            <li key={r.symbol} role="option" aria-selected={i === activeIdx}>
+            <li id={`${listId}-${i}`} key={r.symbol} role="option" aria-selected={i === activeIdx}>
               <button
                 type="button"
                 className={`ticker-search-item${i === activeIdx ? ' active' : ''}`}
+                tabIndex={-1}
+                onMouseDown={e => e.preventDefault()}
                 onClick={() => commit(r.symbol)}
               >
                 <span className="ts-sym">{r.symbol}</span>

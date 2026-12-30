@@ -150,14 +150,13 @@ export default function CompareView({
     let cancelled = false
     Promise.resolve()
       .then(() => {
-        if (!cancelled) {
-          setLoading(true)
-          setError('')
-        }
+        if (cancelled) return
+        setLoading(true)
+        setError('')
         return fetchCompare(tickers, range)
       })
       .then(res => {
-        if (!cancelled) setData(res)
+        if (!cancelled && res) setData(res)
       })
       .catch(err => {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Comparison failed')
@@ -175,7 +174,7 @@ export default function CompareView({
   }
 
   function removeTicker(sym: string) {
-    if (tickers.length <= 2) return
+    if (tickers.length <= 1) return
     setTickers(prev => prev.filter(t => t !== sym))
   }
 
@@ -184,12 +183,13 @@ export default function CompareView({
       <div className="view-inner">
         <div className="view-head">
           <div>
-            <h2 className="view-title">Stock Comparison</h2>
-            <p className="view-sub">Compare normalized price performance and fundamentals side-by-side (2–4 stocks).</p>
+            <h2 className="view-title">Compare stocks</h2>
+            <p className="view-sub">Compare returns and fundamentals for two to four stocks.</p>
           </div>
           <button
             type="button"
             className="rbtn rbtn-accent"
+            disabled={tickers.length < 2}
             onClick={() => onAskCompare(tickers)}
           >
             Ask Bourse to compare
@@ -201,7 +201,7 @@ export default function CompareView({
             {tickers.map(t => (
               <span key={t} className="ticker-chip">
                 <button type="button" className="ticker-link" onClick={() => onOpenStock(t)}>{t}</button>
-                {tickers.length > 2 && (
+                {tickers.length > 1 && (
                   <button
                     type="button"
                     className="chip-remove"
@@ -216,9 +216,9 @@ export default function CompareView({
           </div>
           {tickers.length < 4 && (
             <div style={{ flex: 1, minWidth: 220 }}>
-              <TickerSearch
+              <TickerSearch clearOnSelect
                 onSelect={addTicker}
-                placeholder="Add ticker to compare (max 4)…"
+                placeholder="Add a stock…"
                 buttonLabel="Add"
               />
             </div>
@@ -237,11 +237,13 @@ export default function CompareView({
           </div>
         </div>
 
-        {error && <div className="inline-err" role="alert">{error}</div>}
+        {tickers.length >= 2 && error && <div className="inline-err" role="alert">{error}</div>}
 
-        {loading ? (
+        {tickers.length < 2 ? (
+          <div className="view-empty">Add another stock to compare with {tickers[0]}.</div>
+        ) : loading ? (
           <div className="view-loading">Loading comparison…</div>
-        ) : data ? (
+        ) : data && !error ? (
           <>
             <div className="panel-card">
               <CompareChart tickers={data.tickers} series={data.series} />

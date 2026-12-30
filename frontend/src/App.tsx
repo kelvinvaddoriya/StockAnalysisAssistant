@@ -137,10 +137,7 @@ function App() {
     return (
       <div className='loading-screen'>
         <div className='loading-brand'>
-          <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
-            <circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" strokeWidth="1" />
-            <path d="M9 22 L 9 10 L 16 18 L 23 10 L 23 22" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
+          <img src="/favicon.svg" width="30" height="30" alt="" />
           <div>
             <div className='loading-brand-word'>Bourse</div>
             <div className='loading-sub'>Preparing your briefing…</div>
@@ -159,10 +156,7 @@ function App() {
           <Suspense fallback={
             <div className='loading-screen'>
               <div className='loading-brand'>
-                <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
-                  <circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" strokeWidth="1" />
-                  <path d="M9 22 L 9 10 L 16 18 L 23 10 L 23 22" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
+                <img src="/favicon.svg" width="30" height="30" alt="" />
                 <div>
                   <div className='loading-brand-word'>Bourse</div>
                   <div className='loading-sub'>Loading…</div>

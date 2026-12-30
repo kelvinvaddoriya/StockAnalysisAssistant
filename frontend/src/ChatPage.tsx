@@ -1,8 +1,13 @@
+import {
+  ArrowLeft, ArrowUpRight, Calculator, ChartCandlestick, ChartNoAxesCombined, ChevronRight,
+  Columns2, Compass, GitCompareArrows, LogOut, MessageSquare, Moon, PanelLeft, Plus,
+  Search, Sparkles, Star, Sun, Wallet, X, type LucideIcon,
+} from 'lucide-react'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { C1Chat, ThemeProvider, useThreadListManager, useThreadManager } from '@thesysai/genui-sdk'
 import { supabase, authedFetch } from './supabase'
-import { chatProcessMessage } from './chatApi'
-import { addToWatchlist, removeFromWatchlist, type DiscoverStory } from './marketApi'
+import { chatProcessMessage, displayAnswer, displayStream } from './chatApi'
+import { addToWatchlist, removeFromWatchlist, formatSignedPercent, type WatchlistEntry, type DiscoverStory } from './marketApi'
 import { createWatchlistReader } from './watchlistReader'
 import SettingsPage from './SettingsPage'
 import MarketsView from './views/MarketsView'
@@ -47,92 +52,7 @@ function MarketStatus() {
   return (
     <div className="market-status">
       <span className={`ms-dot${isOpen ? ' open' : ''}`} />
-      <span>{isOpen ? 'Markets open' : 'Markets closed'}</span>
-    </div>
-  )
-}
-
-// ── SparklineLoader ───────────────────────────────────────────────────────────
-
-const HEADLINES = [
-  'Analysing market data…',
-  'Cross-referencing financials…',
-  'Pulling live quotes…',
-  'Drafting your briefing…',
-]
-
-function SparklineLoader() {
-  const [pts, setPts] = useState<number[]>(() =>
-    Array.from({ length: 32 }, (_, i) => 40 + Math.sin(i / 3) * 10)
-  )
-  const [hlIdx, setHlIdx] = useState(0)
-
-  useEffect(() => {
-    let v = 50
-    const dataTick = setInterval(() => {
-      v = Math.max(10, Math.min(90, v + (Math.random() - 0.4) * 12))
-      setPts(p => [...p.slice(1), v])
-    }, 130)
-    const hlTick = setInterval(() => setHlIdx(i => (i + 1) % HEADLINES.length), 1800)
-    return () => { clearInterval(dataTick); clearInterval(hlTick) }
-  }, [])
-
-  const W = 280, H = 52
-  const path = pts
-    .map((y, i) => `${i === 0 ? 'M' : 'L'} ${(i / (pts.length - 1)) * W} ${H - (y / 100) * H}`)
-    .join(' ')
-  const last = pts[pts.length - 1]
-  const first = pts[0]
-  const delta = Math.abs(((last - first) / first) * 100).toFixed(2)
-  const up = last >= first
-
-  return (
-    <div className="chat-row chat-row-assistant sl-loader">
-      <div className="chat-avatar">B</div>
-      <div className="chat-assistant-body">
-        <div className="chat-label">Bourse</div>
-        <div className="sl-bubble">
-          {/* rotating headline */}
-          <div className="sl-headline-row">
-            <span className="sl-spinner" />
-            <span className="sl-headline" key={hlIdx}>{HEADLINES[hlIdx]}</span>
-          </div>
-
-          {/* sparkline card */}
-          <div className="sl-card">
-            <div className="sl-card-header">
-              <span className="sl-sym">LIVE</span>
-              <span className="sl-chg" style={{ color: up ? 'var(--up)' : 'var(--down)' }}>
-                {up ? '↑' : '↓'} {delta}%
-              </span>
-              <span className="sl-streaming">· STREAMING</span>
-            </div>
-
-            <svg
-              viewBox={`0 0 ${W} ${H}`}
-              preserveAspectRatio="none"
-              style={{ width: '100%', height: H, display: 'block' }}
-            >
-              <defs>
-                <linearGradient id="sl-grad" x1="0" x2="0" y1="0" y2="1">
-                  <stop offset="0%" stopColor={up ? '#00c97a' : '#e8333a'} stopOpacity="0.22" />
-                  <stop offset="100%" stopColor={up ? '#00c97a' : '#e8333a'} stopOpacity="0" />
-                </linearGradient>
-              </defs>
-              <path d={`${path} L ${W} ${H} L 0 ${H} Z`} fill="url(#sl-grad)" />
-              <path d={path} fill="none" stroke={up ? '#00c97a' : '#e8333a'} strokeWidth="1.5" strokeLinejoin="round" />
-              <circle cx={W} cy={H - (last / 100) * H} r="3" fill={up ? '#00c97a' : '#e8333a'}>
-                <animate attributeName="r" values="3;5;3" dur="1.1s" repeatCount="indefinite" />
-              </circle>
-            </svg>
-
-            {/* skeleton lines — answer being drafted */}
-            <div className="sl-skel" />
-            <div className="sl-skel" style={{ width: '74%' }} />
-            <div className="sl-skel" style={{ width: '44%' }} />
-          </div>
-        </div>
-      </div>
+      <span>{isOpen ? 'US trading hours' : 'Outside US trading hours'}</span>
     </div>
   )
 }
@@ -181,7 +101,7 @@ function ContinuationChatInner({
         return rows.map((m, i) => ({
           id: `${tid}-${i}`,
           role: m.role as 'user' | 'assistant',
-          content: m.content,
+          content: m.role === 'assistant' ? displayAnswer(m.content) : m.content,
         }))
       } catch {
         setLoadError('Network error while loading this enquiry.')
@@ -201,7 +121,7 @@ function ContinuationChatInner({
   if (loading) {
     return (
       <div className="conversation">
-        <SparklineLoader />
+        <div className="view-loading" role="status">Loading enquiry…</div>
       </div>
     )
   }
@@ -217,7 +137,7 @@ function ContinuationChatInner({
     )
   }
 
-  return <C1Chat threadManager={threadManager} agentName="Bourse" />
+  return <C1Chat threadManager={threadManager} agentName="Bourse" logoUrl="/favicon.svg" />
 }
 
 function ContinuationChat({
@@ -289,6 +209,17 @@ function DeleteModal({
 
 type View = 'chat' | 'discover' | 'markets' | 'stock' | 'compare' | 'watchlist' | 'calculators' | 'settings'
 
+const sections: [View, string, LucideIcon][] = [
+  ['chat', 'Enquiries', MessageSquare],
+  ['discover', 'Discover', Compass],
+  ['markets', 'Markets & screener', ChartCandlestick],
+  ['stock', 'Stock profile', ChartNoAxesCombined],
+  ['compare', 'Compare', GitCompareArrows],
+  ['watchlist', 'Watchlist', Star],
+  ['calculators', 'DCF & WACC', Calculator],
+]
+const starterIcons = [ChartCandlestick, GitCompareArrows, Wallet, ChartNoAxesCombined]
+
 const DEFAULT_QUICK_TICKERS = ['AAPL', 'NVDA', 'MSFT', 'TSLA']
 
 function extractPillTickers(text: string): string[] {
@@ -309,13 +240,13 @@ interface StarterContext {
 }
 
 const DEFAULT_STARTERS: StarterContext = {
-  title: 'Bourse Analyst Desk',
-  description: 'Ask about any global stock, financials, analyst targets, or side-by-side comparison.',
+  title: 'What are you researching?',
+  description: 'Ask about a stock, compare companies or explore a market trend.',
   options: [
-    { displayText: 'NVDA valuation & forecast', prompt: 'Give me a full briefing on NVDA including valuation ratios, analyst price targets, and recent news.' },
-    { displayText: 'Compare AAPL vs MSFT', prompt: 'Compare AAPL and MSFT on valuation, margins, free cash flow, and growth.' },
-    { displayText: 'TSLA financial health', prompt: 'Analyse TSLA balance sheet, cash flow, and recent news.' },
-    { displayText: 'RELIANCE.NS overview', prompt: 'Pull the current price, trend, and fundamentals for RELIANCE.NS.' },
+    { displayText: 'NVIDIA valuation', prompt: 'Give me a full briefing on NVDA including valuation ratios, analyst price targets, and recent news.' },
+    { displayText: 'Apple vs. Microsoft', prompt: 'Compare AAPL and MSFT on valuation, margins, free cash flow, and growth.' },
+    { displayText: 'Tesla financial health', prompt: 'Analyse TSLA balance sheet, cash flow, and recent news.' },
+    { displayText: 'Reliance overview', prompt: 'Pull the current price, trend, and fundamentals for RELIANCE.NS.' },
   ],
 }
 
@@ -323,13 +254,19 @@ export default function ChatPage({ user, onLogout }: Props) {
   const [threads, setThreads] = useState<Thread[]>([])
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null)
   const [chatKey, setChatKey] = useState(0)
-  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 1280)
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 820)
+  const priorView = useRef<View>('chat')
   const [view, setView] = useState<View>('chat')
   const [activeTicker, setActiveTicker] = useState('AAPL')
   const [drawerTicker, setDrawerTicker] = useState<string | null>(null)
   const [drawerInput, setDrawerInput] = useState('')
   const [compareTickers, setCompareTickers] = useState<string[]>(['AAPL', 'MSFT'])
   const [watchlistTickers, setWatchlistTickers] = useState<Set<string>>(() => new Set())
+  const [quotes, setQuotes] = useState<WatchlistEntry[]>([])
+  const [writeError, setWriteError] = useState('')
+  const [mobile, setMobile] = useState(() => window.innerWidth <= 820)
+  const menuButton = useRef<HTMLButtonElement>(null)
+  const closeMenu = useRef<HTMLButtonElement>(null)
   const [starterContext, setStarterContext] = useState<StarterContext>(DEFAULT_STARTERS)
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     return (localStorage.getItem('bourse-theme') as 'dark' | 'light') ?? 'dark'
@@ -354,6 +291,29 @@ export default function ChatPage({ user, onLogout }: Props) {
     })
     return () => { active = false }
   }, [user.id])
+
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 820px)')
+    const update = () => {
+      setMobile(media.matches)
+      setSidebarOpen(!media.matches)
+    }
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+
+  useEffect(() => {
+    if (mobile && sidebarOpen) closeMenu.current?.focus()
+    function dismiss(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || pendingDelete) return
+      if (mobile && sidebarOpen) {
+        setSidebarOpen(false)
+        menuButton.current?.focus()
+      } else if (drawerTicker) setDrawerTicker(null)
+    }
+    window.addEventListener('keydown', dismiss)
+    return () => window.removeEventListener('keydown', dismiss)
+  }, [mobile, sidebarOpen, drawerTicker, pendingDelete])
 
   function toggleTheme() {
     setTheme(t => t === 'dark' ? 'light' : 'dark')
@@ -391,6 +351,7 @@ export default function ChatPage({ user, onLogout }: Props) {
   const [watchlist] = useState(createWatchlistReader)
   const loadWatchlist = useCallback(async () => {
     const items = await watchlist.load()
+    setQuotes(items)
     setWatchlistTickers(new Set(items.map(i => i.ticker)))
     return items
   }, [watchlist])
@@ -427,11 +388,9 @@ export default function ChatPage({ user, onLogout }: Props) {
 
   const toggleWatchlist = useCallback((sym: string) => {
     const clean = sym.trim().toUpperCase()
-    if (watchlistTickers.has(clean)) {
-      void removeWatchlistTicker(clean).catch(() => {})
-    } else {
-      void addWatchlistTicker(clean).catch(() => {})
-    }
+    setWriteError('')
+    const change = watchlistTickers.has(clean) ? removeWatchlistTicker : addWatchlistTicker
+    void change(clean).catch(() => setWriteError(`Could not update ${clean}. Please try again.`))
   }, [watchlistTickers, addWatchlistTicker, removeWatchlistTicker])
 
   const handleProcessMessage = useCallback(async (
@@ -440,7 +399,7 @@ export default function ChatPage({ user, onLogout }: Props) {
     const res = await chatProcessMessage(args)
     window.setTimeout(fetchThreads, 1500)
     window.setTimeout(fetchThreads, 5000)
-    return res
+    return displayStream(res)
   }, [fetchThreads])
 
   function closeSidebarOnMobile() {
@@ -451,6 +410,7 @@ export default function ChatPage({ user, onLogout }: Props) {
 
   function openThread(thread: Thread) {
     setDeleteError('')
+    setDrawerTicker(null)
     setView('chat')
     setSelectedThread(thread)
     closeSidebarOnMobile()
@@ -488,6 +448,7 @@ export default function ChatPage({ user, onLogout }: Props) {
 
   function newChat() {
     setDeleteError('')
+    setDrawerTicker(null)
     setStarterContext(DEFAULT_STARTERS)
     setView('chat')
     closeThread()
@@ -497,6 +458,7 @@ export default function ChatPage({ user, onLogout }: Props) {
   }
 
   function navigateTo(nextView: View) {
+    if (nextView === 'settings' && view !== 'settings') priorView.current = view
     setView(nextView)
     closeSidebarOnMobile()
   }
@@ -518,6 +480,7 @@ export default function ChatPage({ user, onLogout }: Props) {
   }
 
   function askBourse(ctx: StarterContext) {
+    setDrawerTicker(null)
     setStarterContext(ctx)
     setSelectedThread(null)
     setView('chat')
@@ -562,7 +525,6 @@ export default function ChatPage({ user, onLogout }: Props) {
 
   function askDiscoverFollowUp(story: DiscoverStory, prompt: string) {
     const first = story.tickers[0]
-    if (first) setDrawerTicker(first)
     askBourse({
       title: story.title,
       description: `Follow-up context: ${story.provider}`,
@@ -571,6 +533,7 @@ export default function ChatPage({ user, onLogout }: Props) {
         ...story.relatedQuestions.filter(q => q !== prompt).slice(0, 2).map(q => ({ displayText: q, prompt: q })),
       ],
     })
+    if (first && window.innerWidth > 1024) setDrawerTicker(first)
   }
 
   function handleDrawerLookup(e: React.FormEvent) {
@@ -593,9 +556,9 @@ export default function ChatPage({ user, onLogout }: Props) {
   const initials = profileInitials(displayName, user.email)
   const threadTitle = selectedThread?.title ?? 'New enquiry'
   const topbarMeta: Record<View, { eyebrow: string; title: string }> = {
-    chat: { eyebrow: 'Enquiry', title: threadTitle },
+    chat: { eyebrow: 'Research', title: threadTitle },
     discover: { eyebrow: 'Briefings', title: 'Discover' },
-    markets: { eyebrow: 'Research', title: 'Markets & Screener' },
+    markets: { eyebrow: 'Research', title: 'Markets & screener' },
     stock: { eyebrow: 'Stock Profile', title: activeTicker || 'Lookup' },
     compare: { eyebrow: 'Research', title: 'Compare Stocks' },
     watchlist: { eyebrow: 'Portfolio', title: 'Watchlist' },
@@ -615,47 +578,30 @@ export default function ChatPage({ user, onLogout }: Props) {
       <div className={`app${sidebarOpen ? '' : ' sidebar-collapsed'}`}>
 
         {/* SIDEBAR */}
-        <aside className={`sidebar${sidebarOpen ? ' open' : ' closed'}`}>
+        <aside id="workspace-menu" inert={!sidebarOpen || !!pendingDelete} className={`sidebar${sidebarOpen ? ' open' : ' closed'}`}>
           <div className="brand">
-            <div className="brand-mark">
-              <svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true">
-                <circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" strokeWidth="1" />
-                <path
-                  d="M9 22 L 9 10 L 16 18 L 23 10 L 23 22"
-                  fill="none" stroke="currentColor" strokeWidth="1.4"
-                  strokeLinecap="round" strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-            <div className="brand-name">
-              <div className="brand-word">Bourse</div>
-              <div className="brand-tag">est.2025</div>
-            </div>
+            <img src="/favicon.svg" width="30" height="30" alt="" />
+            <span className="brand-word">Bourse</span>
+            {mobile && <button className="icon-btn" ref={closeMenu} aria-label="Close navigation" onClick={() => {
+              setSidebarOpen(false)
+              menuButton.current?.focus()
+            }}><X size={18} /></button>}
           </div>
-
           <button className="new-chat" onClick={newChat}>
-            <span className="plus">+</span> New enquiry
+            <Plus size={17} /> New enquiry
           </button>
-
           <nav className="side-nav" aria-label="Workspace sections">
-            {(
-              [
-                ['chat', 'Enquiries'],
-                ['discover', 'Discover'],
-                ['markets', 'Markets & Screener'],
-                ['stock', 'Stock Profile'],
-                ['compare', 'Compare'],
-                ['watchlist', `Watchlist${watchlistTickers.size ? ` (${watchlistTickers.size})` : ''}`],
-                ['calculators', 'DCF & WACC'],
-              ] as [View, string][]
-            ).map(([id, label]) => (
+            {sections.map(([id, label, Icon]) => (
               <button
                 key={id}
                 type="button"
+                aria-current={view === id ? 'page' : undefined}
                 className={`side-nav-btn${view === id ? ' active' : ''}`}
                 onClick={() => navigateTo(id)}
               >
+                <Icon size={17} aria-hidden />
                 {label}
+                {id === 'watchlist' && <span className="nav-count">{watchlistTickers.size}</span>}
               </button>
             ))}
           </nav>
@@ -700,7 +646,7 @@ export default function ChatPage({ user, onLogout }: Props) {
           <div className="side-foot">
             <MarketStatus />
             <div className="user-row">
-              <button className="user-row-main" onClick={() => setView('settings')}>
+              <button className="user-row-main" onClick={() => navigateTo('settings')}>
                 <div className="avatar">
                   {avatarUrl
                     ? <img src={avatarUrl} alt="" className="avatar-img" />
@@ -712,7 +658,7 @@ export default function ChatPage({ user, onLogout }: Props) {
                   <div className="user-plan">Account &amp; settings</div>
                 </div>
               </button>
-              <button className="logout-small" onClick={handleLogout} title="Sign out" aria-label="Sign out">↩</button>
+              <button className="logout-small" onClick={handleLogout} title="Sign out" aria-label="Sign out"><LogOut size={16} /></button>
             </div>
             <p className="side-legal">
               For information only, not investment advice.{' '}
@@ -724,47 +670,39 @@ export default function ChatPage({ user, onLogout }: Props) {
         </aside>
 
         {/* MAIN */}
-        <main className="main">
+        <main className="main" inert={!!pendingDelete || (mobile && sidebarOpen)}>
           <header className="topbar">
             <button
               className="icon-btn"
               onClick={() => setSidebarOpen(s => !s)}
-              aria-label="Toggle sidebar"
+              ref={menuButton} aria-controls="workspace-menu" aria-expanded={sidebarOpen} aria-label="Toggle sidebar"
             >
-              <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
-                <path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-              </svg>
+              <PanelLeft size={18} />
             </button>
 
             <div className="thread-title">
-              <span className="thread-eyebrow">{topbarEyebrow}</span>
+              <span className="thread-eyebrow">{topbarEyebrow}</span><ChevronRight size={14} aria-hidden />
               <h1>{topbarTitle}</h1>
             </div>
 
             <div className="top-actions">
               {view === 'settings' ? (
-                <button className="rbtn rbtn-ghost" onClick={() => setView('chat')}>
-                  ← Back
+                <button className="rbtn rbtn-ghost" onClick={() => navigateTo(priorView.current)}>
+                  <ArrowLeft size={15} /> Back
                 </button>
-              ) : selectedThread ? (
-                <button className="rbtn rbtn-ghost" onClick={closeThread}>
-                  ← New enquiry
+              ) : selectedThread && view === 'chat' ? (
+                <button className="rbtn rbtn-ghost" onClick={newChat}>
+                  <Plus size={15} /> New enquiry
                 </button>
               ) : null}
               <button className="theme-toggle" onClick={toggleTheme} aria-label="Toggle theme" title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
-                {theme === 'dark' ? (
-                  <svg viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true">
-                    <circle cx="10" cy="10" r="4" stroke="currentColor" strokeWidth="1.4" />
-                    <path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.22 4.22l1.42 1.42M14.36 14.36l1.42 1.42M4.22 15.78l1.42-1.42M14.36 5.64l1.42-1.42" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true">
-                    <path d="M17 11.5A7 7 0 1 1 8.5 3a5.5 5.5 0 0 0 8.5 8.5z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-                  </svg>
-                )}
+                {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
               </button>
             </div>
           </header>
+          {writeError && <div role="alert" className="inline-err">{writeError}
+            <button type="button" aria-label="Dismiss error" onClick={() => setWriteError('')}><X size={16} /></button>
+          </div>}
 
           {view === 'settings' ? (
             <SettingsPage
@@ -787,6 +725,7 @@ export default function ChatPage({ user, onLogout }: Props) {
             />
           ) : view === 'stock' ? (
             <StockProfileView
+              key={activeTicker}
               ticker={activeTicker}
               watchlistTickers={watchlistTickers}
               onSelectTicker={openStock}
@@ -814,36 +753,43 @@ export default function ChatPage({ user, onLogout }: Props) {
             <div className="chat-split">
               <div className="chat-main-col">
                 <div className="chat-research-bar">
-                  <span className="chat-research-label">Research Drawer</span>
+                  <span className="chat-research-label">Quick look</span>
                   <div className="chat-research-pills">
-                    {suggestedTickers.map(sym => (
-                      <button
-                        key={sym}
-                        type="button"
-                        className={`preset-pill${drawerTicker === sym ? ' active' : ''}`}
-                        onClick={() => setDrawerTicker(cur => (cur === sym ? null : sym))}
-                      >
-                        {sym}
-                      </button>
-                    ))}
+                    {suggestedTickers.map(sym => {
+                      const move = quotes.find(row => row.ticker === sym)?.quote?.changePercent
+                      return (
+                        <button
+                          key={sym}
+                          type="button"
+                          className={`preset-pill${drawerTicker === sym ? ' active' : ''}`}
+                          onClick={() => setDrawerTicker(cur => (cur === sym ? null : sym))}
+                        >
+                          {sym}
+                          {move != null && <span className={move >= 0 ? 'up' : 'down'}>{formatSignedPercent(move)}</span>}
+                        </button>
+                      )
+                    })}
                   </div>
                   <form onSubmit={handleDrawerLookup} className="chat-drawer-form">
+                    <Search size={15} aria-hidden />
                     <input
                       type="text"
                       className="chat-drawer-input"
-                      placeholder="Open ticker…"
+                      placeholder="Ticker"
                       value={drawerInput}
                       onChange={e => setDrawerInput(e.target.value)}
                       maxLength={15}
                       aria-label="Open ticker in research drawer"
                     />
+                    <button aria-label="Look up ticker" disabled={!drawerInput.trim()}><ArrowUpRight size={16} /></button>
                   </form>
                   <button
                     type="button"
-                    className="mini-btn"
+                    className="mini-btn pane-toggle"
+                    aria-label={drawerTicker ? 'Close panel' : 'Open panel'}
                     onClick={() => setDrawerTicker(cur => (cur ? null : suggestedTickers[0] ?? 'AAPL'))}
                   >
-                    {drawerTicker ? 'Hide Pane' : 'Open Pane'}
+                    <Columns2 size={16} /><span>{drawerTicker ? 'Close panel' : 'Open panel'}</span>
                   </button>
                 </div>
 
@@ -857,6 +803,8 @@ export default function ChatPage({ user, onLogout }: Props) {
                   ) : (
                     <C1Chat
                       key={chatKey}
+                      logoUrl="/favicon.svg"
+                      agentName="Bourse"
                       processMessage={handleProcessMessage}
                       welcomeMessage={{
                         title: starterContext.title,
@@ -864,7 +812,10 @@ export default function ChatPage({ user, onLogout }: Props) {
                       }}
                       conversationStarters={{
                         variant: 'short',
-                        options: starterContext.options,
+                        options: starterContext.options.map((option, i) => {
+                          const Icon = starterContext === DEFAULT_STARTERS ? starterIcons[i] : Sparkles
+                          return { ...option, icon: <Icon size={17} /> }
+                        }),
                       }}
                     />
                   )}
@@ -875,6 +826,7 @@ export default function ChatPage({ user, onLogout }: Props) {
                 <aside className="chat-drawer" aria-label="Stock research drawer">
                   <StockProfileView
                     compact
+                    key={drawerTicker}
                     ticker={drawerTicker}
                     watchlistTickers={watchlistTickers}
                     onSelectTicker={sym => setDrawerTicker(sym)}

@@ -37,3 +37,50 @@ export async function chatProcessMessage({
   }
   return res
 }
+
+// C1 parses untagged assistant messages as component JSON. The text backup,
+// rate-limit notices and older plain answers need a TextContent component.
+function escapeText(text: string) {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
+
+const nativeAnswer = /^\s*(?:<(?:content|artifact|custommarkdown|context)\b|\{\s*"component")/i
+
+export function displayAnswer(text: string) {
+  if (nativeAnswer.test(text)) return text
+  const content = { component: 'TextContent', props: { textMarkdown: text } }
+  const body = { component: { component: 'Card', props: { children: [content] } } }
+  return `<content thesys="true">${escapeText(JSON.stringify(body))}</content>`
+}
+
+export function displayStream(res: Response) {
+  if (!res.ok || !res.body) return res
+  let pending = ''
+  let native = false
+  const stream = res.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream<string, string>({
+    transform(chunk, controller) {
+      if (native) {
+        controller.enqueue(chunk)
+        return
+      }
+      pending += chunk
+      // Status items may arrive before either answer format, split across chunks.
+      while (/^\s*<thinkitem\b/.test(pending)) {
+        const closing = '</thinkitem>'
+        const end = pending.indexOf(closing)
+        if (end < 0) return
+        controller.enqueue(pending.slice(0, end + closing.length))
+        pending = pending.slice(end + closing.length)
+      }
+      if (nativeAnswer.test(pending)) {
+        native = true
+        controller.enqueue(pending)
+        pending = ''
+      }
+    },
+    flush(controller) {
+      if (pending) controller.enqueue(displayAnswer(pending))
+    },
+  })).pipeThrough(new TextEncoderStream())
+  return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+}

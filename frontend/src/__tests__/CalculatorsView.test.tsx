@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import '@testing-library/jest-dom'
+import type { StockOverview } from '../marketApi'
 import CalculatorsView from '../views/CalculatorsView'
 import {
   calculateCagr,
@@ -127,6 +128,37 @@ describe('calculateDcfSensitivity, calculateWacc & calculateMultiplesValuation',
 })
 
 describe('CalculatorsView', () => {
+  it('keeps company figures separate from standalone examples when only a price is available', async () => {
+    const user = userEvent.setup()
+    const quote = { symbol: 'AAPL', currency: 'USD', price: 200 } as StockOverview
+    render(<CalculatorsView initialOverview={quote} />)
+    expect(screen.getByLabelText('Current Price')).toHaveValue(200)
+    expect(screen.queryByText(/^Intrinsic Value \/ Share$/i)).not.toBeInTheDocument()
+    for (const label of [/Free Cash Flow/, /Shares Outstanding/, /Total Cash/, /Total Debt/]) {
+      const field = screen.getByLabelText(label)
+      expect(field).toHaveValue(null)
+      await user.type(field, '100')
+    }
+    expect(screen.getByText(/^Intrinsic Value \/ Share$/i)).toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'WACC' }))
+    expect(screen.queryByText(/Computed WACC/i)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'Multiples' }))
+    expect(screen.queryByText(/Average Fair Value/i)).not.toBeInTheDocument()
+  })
+
+  it('lets users clear and retype the investment period without silently changing it', async () => {
+    const user = userEvent.setup()
+    render(<CalculatorsView />)
+    await user.click(screen.getByRole('tab', { name: /CAGR & Return/i }))
+    const field = screen.getByLabelText('Years')
+    await user.clear(field)
+    expect(field).toHaveValue(null)
+    expect(screen.queryByText('Ending Balance')).not.toBeInTheDocument()
+    await user.type(field, '5')
+    expect(field).toHaveValue(5)
+    expect(screen.getByText('Ending Balance')).toBeInTheDocument()
+  })
+
   it('switches across DCF, WACC, Multiples, and CAGR tabs', async () => {
     const user = userEvent.setup()
     render(<CalculatorsView />)

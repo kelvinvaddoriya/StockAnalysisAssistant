@@ -86,6 +86,7 @@ export default function SettingsPage({ user, displayName: initialName, avatarUrl
     setSaving(true)
     setError('')
     const { error: updateError } = await supabase.auth.updateUser({ data: { display_name: name.trim() } })
+      .catch(() => ({ error: { message: 'Check your connection and try again.' } }))
     if (updateError) {
       setError(`Couldn't save your name: ${updateError.message}`)
       setSaving(false)
@@ -204,7 +205,7 @@ export default function SettingsPage({ user, displayName: initialName, avatarUrl
               <div className="guide-content">
                 <div className="guide-heading">Start a new enquiry</div>
                 <div className="guide-body">
-                  Press the red "New enquiry" button at the top of the sidebar to open a fresh
+                  Press the "New enquiry" button at the top of the sidebar to open a fresh
                   session. Each enquiry is stored independently so you can return to any of them later.
                 </div>
               </div>

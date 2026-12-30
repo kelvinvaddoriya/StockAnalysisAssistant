@@ -1,3 +1,4 @@
+import { Star, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { PriceChart } from '../components/PriceChart'
 import TickerSearch from '../components/TickerSearch'
@@ -64,7 +65,7 @@ function RangeBar({
   current: number
   currency: string
 }) {
-  if (low === null || high === null || high <= low) return <span>—</span>
+  if (low == null || high == null || !Number.isFinite(current) || high <= low) return <span>—</span>
   const pct = Math.max(0, Math.min(100, ((current - low) / (high - low)) * 100))
   return (
     <div className="range-bar-wrap">
@@ -193,98 +194,65 @@ export default function StockProfileView({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
+  const [sectionFailed, setSectionFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [chartPending, setChartPending] = useState(true)
+
   useEffect(() => {
     if (!ticker) return
     let cancelled = false
-    Promise.resolve()
-      .then(() => {
-        if (!cancelled) {
-          setLoading(true)
-          setError('')
-          setFinancials(null)
-          setForecast(null)
-          setDividends(null)
-          setHistoryData(null)
-          setHoldersData(null)
-          setFilingsData(null)
-        }
-        return Promise.all([
-          fetchStockOverview(ticker),
-          fetchStockChart(ticker, range),
-          fetchStockNews(ticker).catch(() => [] as NewsItem[]),
-        ])
-      })
-      .then(([ov, pts, newsItems]) => {
-        if (cancelled) return
-        setOverview(ov)
-        setChart(pts)
-        setNews(newsItems)
-      })
-      .catch(err => {
-        if (!cancelled) {
-          setOverview(null)
-          setError(err instanceof Error ? err.message : `Could not load ${ticker}`)
-        }
-      })
-      .finally(() => {
+    Promise.resolve().then(async () => {
+      if (cancelled) return
+      setLoading(true)
+      setError('')
+      try {
+        const data = await fetchStockOverview(ticker)
+        if (!cancelled) setOverview(data)
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : `Could not load ${ticker}`)
+      } finally {
         if (!cancelled) setLoading(false)
-      })
+      }
+    })
+    return () => { cancelled = true }
+  }, [ticker, retry])
+
+  useEffect(() => {
+    if (!ticker) return
+    let cancelled = false
+    fetchStockNews(ticker).then(items => { if (!cancelled) setNews(items) }).catch(() => {})
+    return () => { cancelled = true }
+  }, [ticker])
+
+  useEffect(() => {
+    if (!ticker) return
+    let cancelled = false
+    fetchStockChart(ticker, range)
+      .then(points => { if (!cancelled) setChart(points) })
+      .catch(() => { if (!cancelled) setChart([]) })
+      .finally(() => { if (!cancelled) setChartPending(false) })
     return () => { cancelled = true }
   }, [ticker, range])
 
   useEffect(() => {
-    if (!ticker || tab !== 'financials') return
+    if (!ticker) return
     let cancelled = false
-    fetchStockFinancials(ticker, period)
-      .then(res => { if (!cancelled) setFinancials(res) })
-      .catch(() => {})
+    async function load<T>(request: Promise<T>, save: (data: T) => void) {
+      try {
+        const data = await request
+        if (!cancelled) save(data)
+      } catch {
+        if (!cancelled) setSectionFailed(true)
+      }
+    }
+    if (tab === 'financials' && !financials) void load(fetchStockFinancials(ticker, period), setFinancials)
+    if (tab === 'forecast' && !forecast) void load(fetchStockForecast(ticker), setForecast)
+    if (tab === 'statistics' && !dividends) void load(fetchStockDividends(ticker), setDividends)
+    if (tab === 'history' && !historyData) void load(fetchStockHistory(ticker, histRange), setHistoryData)
+    if (tab === 'holders' && !holdersData) void load(fetchStockHolders(ticker), setHoldersData)
+    if (tab === 'filings' && !filingsData) void load(fetchStockFilings(ticker), setFilingsData)
     return () => { cancelled = true }
-  }, [ticker, tab, period])
-
-  useEffect(() => {
-    if (!ticker || tab !== 'forecast' || forecast) return
-    let cancelled = false
-    fetchStockForecast(ticker)
-      .then(res => { if (!cancelled) setForecast(res) })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [ticker, tab, forecast])
-
-  useEffect(() => {
-    if (!ticker || tab !== 'statistics' || dividends) return
-    let cancelled = false
-    fetchStockDividends(ticker)
-      .then(res => { if (!cancelled) setDividends(res) })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [ticker, tab, dividends])
-
-  useEffect(() => {
-    if (!ticker || tab !== 'history') return
-    let cancelled = false
-    fetchStockHistory(ticker, histRange)
-      .then(res => { if (!cancelled) setHistoryData(res) })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [ticker, tab, histRange])
-
-  useEffect(() => {
-    if (!ticker || tab !== 'holders' || holdersData) return
-    let cancelled = false
-    fetchStockHolders(ticker)
-      .then(res => { if (!cancelled) setHoldersData(res) })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [ticker, tab, holdersData])
-
-  useEffect(() => {
-    if (!ticker || tab !== 'filings' || filingsData) return
-    let cancelled = false
-    fetchStockFilings(ticker)
-      .then(res => { if (!cancelled) setFilingsData(res) })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [ticker, tab, filingsData])
+  }, [ticker, tab, period, histRange, financials, forecast, dividends, historyData, holdersData, filingsData, retry])
 
   const starred = ticker ? watchlistTickers.has(ticker) : false
   const up = (overview?.change ?? 0) >= 0
@@ -294,19 +262,19 @@ export default function StockProfileView({
       <div className={`view-inner${compact ? ' view-inner-compact' : ''}`}>
         {compact ? (
           <div className="drawer-bar">
-            <TickerSearch onSelect={onSelectTicker} initialValue={ticker} placeholder="Switch ticker…" />
+            <TickerSearch key={ticker} onSelect={onSelectTicker} initialValue={ticker} placeholder="Switch ticker…" />
             <div className="drawer-bar-actions">
               {onExpandFull && (
                 <button type="button" className="mini-btn" onClick={onExpandFull}>Expand</button>
               )}
               {onCloseDrawer && (
-                <button type="button" className="mini-btn" onClick={onCloseDrawer} aria-label="Close drawer">×</button>
+                <button type="button" className="mini-btn" onClick={onCloseDrawer} aria-label="Close drawer"><X size={17} /></button>
               )}
             </div>
           </div>
         ) : (
           <div className="stock-search-bar">
-            <TickerSearch onSelect={onSelectTicker} initialValue={ticker} />
+            <TickerSearch key={ticker} onSelect={onSelectTicker} initialValue={ticker} />
             {!ticker && (
               <div className="quick-pills">
                 {QUICK_TICKERS.map(sym => (
@@ -325,7 +293,9 @@ export default function StockProfileView({
           </div>
         )}
 
-        {error && <div className="inline-err" role="alert">{error}</div>}
+        {error && <div className="inline-err" role="alert">{error}
+          <button type="button" className="mini-btn" onClick={() => setRetry(n => n + 1)}>Retry</button>
+        </div>}
         {loading && !overview && <div className="view-loading">Loading {ticker}…</div>}
 
         {overview && (
@@ -350,17 +320,17 @@ export default function StockProfileView({
                 <div className="stock-price-block">
                   <span className="stock-price">{formatCurrency(overview.price, overview.currency)}</span>
                   <span className={`stock-chg ${up ? 'up' : 'down'}`}>
-                    {overview.change !== null ? `${overview.change >= 0 ? '+' : ''}${overview.change.toFixed(2)}` : '—'}{' '}
+                    {overview.change != null ? `${overview.change >= 0 ? '+' : ''}${overview.change.toFixed(2)}` : '—'}{' '}
                     ({formatSignedPercent(overview.changePercent)})
                   </span>
                 </div>
                 <div className="stock-actions">
                   <button
                     type="button"
-                    className={`rbtn${starred ? ' rbtn-accent' : ''}`}
+                    aria-pressed={starred} className={`rbtn${starred ? ' is-watching' : ''}`}
                     onClick={() => onToggleWatchlist(overview.symbol)}
                   >
-                    {starred ? '★ Watching' : '☆ Watch'}
+                    <Star size={15} fill={starred ? 'currentColor' : 'none'} />{starred ? 'Watching' : 'Watch'}
                   </button>
                   <button type="button" className="rbtn" onClick={() => onCompare(overview.symbol)}>
                     Compare
@@ -393,13 +363,27 @@ export default function StockProfileView({
                   role="tab"
                   aria-selected={tab === id}
                   className={`seg-tab${tab === id ? ' active' : ''}`}
-                  onClick={() => setTab(id)}
+                  onClick={() => {
+                    if (tab !== id) {
+                      setSectionFailed(false)
+                      setTab(id)
+                    }
+                  }}
                 >
                   {label}
                 </button>
               ))}
             </div>
 
+            {sectionFailed && (
+              <div className="inline-err" role="alert">
+                This section could not be loaded.
+                <button className="mini-btn" type="button" onClick={() => {
+                  setSectionFailed(false)
+                  setRetry(n => n + 1)
+                }}>Retry</button>
+              </div>
+            )}
             {tab === 'overview' && (
               <div className="stock-tab-body">
                 <div className="panel-card">
@@ -411,14 +395,21 @@ export default function StockProfileView({
                           key={r.id}
                           type="button"
                           className={`seg-tab${range === r.id ? ' active' : ''}`}
-                          onClick={() => setRange(r.id)}
+                          onClick={() => {
+                            if (range !== r.id) {
+                              setSectionFailed(false)
+                              setChartPending(true)
+                              setRange(r.id)
+                            }
+                          }}
                         >
                           {r.label}
                         </button>
                       ))}
                     </div>
                   </div>
-                  <PriceChart points={chart} currency={overview.currency} height={compact ? 190 : 240} />
+                  {chartPending ? <div className="view-loading">Loading chart…</div>
+                    : <PriceChart points={chart} currency={overview.currency} height={compact ? 190 : 240} />}
                 </div>
 
                 <div className="stats-grid">
@@ -497,7 +488,13 @@ export default function StockProfileView({
                         key={p}
                         type="button"
                         className={`seg-tab${period === p ? ' active' : ''}`}
-                        onClick={() => setPeriod(p)}
+                        onClick={() => {
+                            if (period !== p) {
+                              setSectionFailed(false)
+                              setFinancials(null)
+                              setPeriod(p)
+                            }
+                          }}
                       >
                         {p === 'annual' ? 'Annual' : 'Quarterly'}
                       </button>
@@ -507,7 +504,7 @@ export default function StockProfileView({
 
                 {financials ? (
                   <StatementTable table={financials[stmtKind]} />
-                ) : (
+                ) : !sectionFailed && (
                   <div className="view-loading">Loading financial statements…</div>
                 )}
               </div>
@@ -618,7 +615,7 @@ export default function StockProfileView({
 
                 <div className="panel-card">
                   <div className="calc-section-label">
-                    Analyst Price Target Range ({overview.numberOfAnalystOpinions ?? 0} analysts)
+                    Analyst price targets {overview.numberOfAnalystOpinions != null && `(${overview.numberOfAnalystOpinions} analysts)`}
                   </div>
                   <RangeBar
                     low={overview.targetLowPrice}
@@ -647,7 +644,7 @@ export default function StockProfileView({
                       <RecordTable rows={forecast.earningsHistory} />
                     </div>
                   </>
-                ) : (
+                ) : !sectionFailed && (
                   <div className="view-loading">Loading Wall Street estimates…</div>
                 )}
               </div>
@@ -663,7 +660,13 @@ export default function StockProfileView({
                         key={r.id}
                         type="button"
                         className={`seg-tab${histRange === r.id ? ' active' : ''}`}
-                        onClick={() => setHistRange(r.id)}
+                        onClick={() => {
+                            if (histRange !== r.id) {
+                              setSectionFailed(false)
+                              setHistoryData(null)
+                              setHistRange(r.id)
+                            }
+                          }}
                       >
                         {r.label}
                       </button>
@@ -738,7 +741,7 @@ export default function StockProfileView({
                       </table>
                     </div>
                   </>
-                ) : (
+                ) : !sectionFailed && (
                   <div className="view-loading">Loading historical price data…</div>
                 )}
               </div>
@@ -765,7 +768,7 @@ export default function StockProfileView({
                       <RecordTable rows={holdersData.upgradesDowngrades} emptyText="No recent upgrades or downgrades." />
                     </div>
                   </>
-                ) : (
+                ) : !sectionFailed && (
                   <div className="view-loading">Loading ownership and insider transactions…</div>
                 )}
               </div>
@@ -811,7 +814,7 @@ export default function StockProfileView({
                       </table>
                     </div>
                   )
-                ) : (
+                ) : !sectionFailed && (
                   <div className="view-loading">Loading SEC filings…</div>
                 )}
               </div>

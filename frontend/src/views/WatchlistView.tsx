@@ -1,3 +1,4 @@
+import { X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import TickerSearch from '../components/TickerSearch'
 import {
@@ -79,7 +80,7 @@ export default function WatchlistView({
         <div className="view-head">
           <div>
             <h2 className="view-title">Watchlist</h2>
-            <p className="view-sub">Track tickers across sessions and generate a consolidated AI briefing.</p>
+            <p className="view-sub">Follow your saved stocks and get a briefing on the whole list.</p>
           </div>
           {entries.length > 0 && (
             <button
@@ -93,11 +94,11 @@ export default function WatchlistView({
         </div>
 
         <div className="view-toolbar">
-          <TickerSearch
+          <TickerSearch clearOnSelect
             onSelect={sym => void changeEntry(sym, true)}
             onUnmatched={sym => void changeEntry(sym, true, true)}
             disabled={loading || saving}
-            placeholder="Add ticker to watchlist (e.g. AAPL, NVDA, TSLA)…"
+            placeholder="Find a stock to add…"
             buttonLabel="Add"
           />
         </div>
@@ -112,7 +113,7 @@ export default function WatchlistView({
           </div>
         ) : (
           <div className="table-scroll">
-            <table className="data-table">
+            <table className="data-table watch-table">
               <thead>
                 <tr>
                   <th>Symbol</th>
@@ -128,37 +129,37 @@ export default function WatchlistView({
               <tbody>
                 {entries.map(entry => {
                   const q = entry.quote
-                  const up = (q?.changePercent ?? 0) >= 0
+                  const movement = q?.changePercent == null ? '' : q.changePercent >= 0 ? 'up' : 'down'
                   const upside = q?.targetMeanPrice && q?.price
                     ? ((q.targetMeanPrice - q.price) / q.price) * 100
                     : null
                   return (
                     <tr key={entry.ticker}>
                       <td>
-                        <button type="button" className="ticker-link" onClick={() => onOpenStock(entry.ticker)}>
-                          {entry.ticker}
+                        <button type="button" className="ticker-link" aria-label={entry.ticker} onClick={() => onOpenStock(entry.ticker)}>
+                          {entry.ticker}<span className="mobile-company">{q?.name ?? 'Unavailable'}</span>
                         </button>
                       </td>
                       <td className="td-name" onClick={() => onOpenStock(entry.ticker)}>
                         {q?.name ?? 'Unavailable'}
                       </td>
                       <td className="num">{q ? formatCurrency(q.price, q.currency) : '—'}</td>
-                      <td className={`num ${up ? 'up' : 'down'}`}>
+                      <td className={`num ${movement}`}>
                         {q ? formatSignedPercent(q.changePercent) : '—'}
                       </td>
-                      <td className="num">{formatCompactNumber(q?.marketCap)}</td>
-                      <td className="num">{formatRatio(q?.trailingPE)}</td>
-                      <td className={`num ${(upside ?? 0) >= 0 ? 'up' : 'down'}`}>
-                        {formatSignedPercent(upside)}
+                      <td className="num"><span className="mobile-metric">Market cap</span>{formatCompactNumber(q?.marketCap)}</td>
+                      <td className="num"><span className="mobile-metric">P/E</span>{formatRatio(q?.trailingPE)}</td>
+                      <td className={`num ${upside == null ? '' : upside >= 0 ? 'up' : 'down'}`}>
+                        <span className="mobile-metric">Target upside</span>{formatSignedPercent(upside)}
                       </td>
                       <td className="num">
                         <button
                           type="button"
-                          className="mini-btn"
+                          className="mini-btn remove-stock" title={`Remove ${entry.ticker}`}
                           disabled={saving}
                           onClick={() => void changeEntry(entry.ticker, false)}
                         >
-                          Remove
+                          <X size={15} aria-hidden /><span>Remove</span>
                         </button>
                       </td>
                     </tr>

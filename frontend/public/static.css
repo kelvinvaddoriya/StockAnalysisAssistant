@@ -2,15 +2,15 @@
    Mirrors the app's tokens in App.css without pulling in the SPA bundle. */
 
 :root {
-  --bg-0: #0b0b0b;
-  --bg-1: #111111;
+  --bg-0: #101115;
+  --bg-1: #17181e;
   --ink-0: #f5f5f5;
   --ink-1: #b0b0b0;
   --ink-2: #8a8a8a;
   --rule: #2e2e2e;
-  --accent: #e8333a;
-  --accent-fill: #d42a31;
-  --link: #ff6b70;
+  --accent: #929aff;
+  --accent-fill: #605ad5;
+  --link: #aeb4ff;
   --font: 'Helvetica Neue', Helvetica, Arial, system-ui, sans-serif;
 }
 
@@ -18,13 +18,13 @@
   :root {
     --bg-0: #f5f5f5;
     --bg-1: #ffffff;
-    --ink-0: #111111;
+    --ink-0: #17181e;
     --ink-1: #3a3a3a;
     --ink-2: #6b6b6b;
     --rule: #d0d0d0;
-    --accent: #c8252c;
-    --accent-fill: #c8252c;
-    --link: #c0232a;
+    --accent: #5e59d1;
+    --accent-fill: #5e59d1;
+    --link: #514bbd;
   }
 }
 
@@ -61,10 +61,9 @@ a:hover { color: var(--ink-0); }
 }
 .brand span {
   color: var(--ink-0);
-  font-weight: 900;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -.03em;
+  font-size: 22px;
 }
 
 h1 {
@@ -118,7 +117,10 @@ footer a { margin-right: 16px; }
   text-decoration: none;
   font-weight: 700;
   font-size: 13px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  border-radius: 8px;
 }
-.btn:hover { background: #b01d23; color: #fff; }
+.btn:hover { background: #514bbd; color: #fff; }
+
+.wrap { overflow-wrap: anywhere; }
+.callout { border-radius: 0 10px 10px 0; }
+@media (max-width: 520px) { table { display: block; overflow-x: auto; } }

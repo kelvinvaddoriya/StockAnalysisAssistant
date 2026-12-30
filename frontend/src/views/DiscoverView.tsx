@@ -101,12 +101,12 @@ export default function DiscoverView({
             <input
               type="text"
               className="ticker-search-input"
-              placeholder={`Ask Bourse a follow-up about ${selected.tickers[0] ?? 'this story'}…`}
+              aria-label="Ask a follow-up" placeholder={`Ask Bourse a follow-up about ${selected.tickers[0] ?? 'this story'}…`}
               value={followUp}
               onChange={e => setFollowUp(e.target.value)}
               maxLength={400}
             />
-            <button type="submit" className="rbtn rbtn-accent">Ask Bourse</button>
+            <button type="submit" disabled={!followUp.trim()} className="rbtn rbtn-accent">Ask Bourse</button>
           </form>
         </div>
       </div>
@@ -121,7 +121,7 @@ export default function DiscoverView({
         <div className="view-head">
           <div>
             <h2 className="view-title">Discover</h2>
-            <p className="view-sub">Market briefings synthesized from live financial coverage — click any story to ask follow-ups.</p>
+            <p className="view-sub">Explore market news and ask follow-up questions about each story.</p>
           </div>
           <button
             type="button"
@@ -142,7 +142,12 @@ export default function DiscoverView({
         ) : (
           <>
             <div className="discover-hero" onClick={() => setSelected(hero)} role="button" tabIndex={0}
-              onKeyDown={e => e.key === 'Enter' && setSelected(hero)}>
+              onKeyDown={e => {
+                if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault()
+                  setSelected(hero)
+                }
+              }}>
               <div className="story-meta">
                 <span>Featured</span>
                 <span>· {hero.provider}</span>
@@ -172,7 +177,12 @@ export default function DiscoverView({
                   onClick={() => setSelected(story)}
                   role="button"
                   tabIndex={0}
-                  onKeyDown={e => e.key === 'Enter' && setSelected(story)}
+                  onKeyDown={e => {
+                if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault()
+                  setSelected(story)
+                }
+              }}
                 >
                   <div className="story-meta">
                     <span>{story.provider}</span>
