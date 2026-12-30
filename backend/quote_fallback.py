@@ -7,7 +7,6 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
-import yfinance as yf
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +108,8 @@ def _session_quote(meta, ticker, source):
 
 
 def _history_quote(ticker):
+    import yfinance as yf
+
     instrument = yf.Ticker(ticker)
     bars = instrument.history(period='1d', interval='1h', auto_adjust=False, timeout=4)
     if bars.empty:

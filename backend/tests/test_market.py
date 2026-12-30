@@ -491,3 +491,67 @@ def test_overview_coalesces_parallel_profile_requests(monkeypatch):
         release.set()
         assert [f.result()['price'] for f in futures] == [100] * 5
     provider.assert_called_once_with('AAPL')
+
+
+def test_watchlist_backs_off_across_symbols_and_probes_once(monkeypatch):
+    clock = [0]
+    monkeypatch.setattr(market_data, 'monotonic', lambda: clock[0])
+    provider = MagicMock(side_effect=[
+        RuntimeError('429 Too Many Requests'), RuntimeError('Invalid Crumb'),
+        MagicMock(info={'currentPrice': 123}), RuntimeError('429'), MagicMock(info={'currentPrice': 100}),
+    ])
+    monkeypatch.setattr(yf, 'Ticker', provider)
+    fallback = MagicMock(side_effect=lambda sym: {'symbol': sym, 'quoteSource': 'other', 'regularMarketPrice': 95})
+    monkeypatch.setattr(market_data, 'fallback_quote', fallback)
+
+    quotes = market_data.get_quotes_batch([' nvda', 'SNDK', 'INTC', 'NVDA', 'AMD'])
+    assert [q['symbol'] for q in quotes] == ['NVDA', 'SNDK', 'INTC', 'AMD']
+    assert [q['price'] for q in quotes] == [95] * 4
+    assert provider.call_count == 1 and fallback.call_count == 4
+    clock[0] = 299
+    assert market_data.lookup_stock_overview('MSFT')['price'] == 95
+    assert provider.call_count == 1
+    clock[0] = 300
+    assert len(market_data.get_quotes_batch(['GOOG', 'TSLA', 'F'])) == 3
+    assert provider.call_count == 2
+    clock[0] = 899
+    assert market_data.lookup_stock_overview('IBM')['price'] == 95
+    clock[0] = 900
+    assert market_data.lookup_stock_overview('AMD2')['price'] == 123
+    assert market_data.lookup_stock_overview('PLTR')['price'] == 95
+    clock[0] = 1200
+    assert market_data.lookup_stock_overview('AAPL')['price'] == 100
+
+
+def test_missing_symbol_does_not_pause_other_profiles(monkeypatch):
+    missing = TypeError("argument of type 'NoneType' is not iterable")
+    provider = MagicMock(side_effect=[missing, MagicMock(info={'currentPrice': 100}), missing, missing])
+    monkeypatch.setattr(yf, 'Ticker', provider)
+    assert market_data.get_stock_overview('MISSING') is None
+    assert market_data.get_stock_overview('MSFT')['price'] == 100
+    for sym in ['INTC', 'NVDA', 'SNDK']:
+        assert market_data.get_stock_overview(sym) is None
+    assert provider.call_count == 4
+
+
+def test_profile_cache_never_reuses_old_price_or_session(monkeypatch):
+    from quote_fallback import QuoteUnavailable
+    provider = MagicMock(side_effect=[MagicMock(info={
+        'currentPrice': 103, 'regularMarketChange': 3, 'regularMarketTime': 1720000000,
+        'volume': 77, 'marketCap': 500, 'sector': 'Technology',
+    }), RuntimeError('429')])
+    monkeypatch.setattr(yf, 'Ticker', provider)
+    monkeypatch.setattr(market_data, 'fallback_quote', MagicMock(side_effect=[
+        {'regularMarketPrice': 98, 'previousClose': 100, 'quoteSource': 'test'},
+        QuoteUnavailable('AMD'),
+    ]))
+    assert market_data.lookup_stock_overview('AMD')['price'] == 103
+    market_data._quote_info.cache_clear()
+    current = market_data.lookup_stock_overview('AMD')
+    assert current['price'] == 98 and current['change'] == -2
+    assert current['quoteTime'] is None and current['volume'] is None
+    assert current['marketCap'] == 500 and current['sector'] == 'Technology'
+    provider.assert_called_once_with('AMD')
+    market_data._quote_info.cache_clear()
+    with pytest.raises(QuoteUnavailable):
+        market_data.lookup_stock_overview('AMD')

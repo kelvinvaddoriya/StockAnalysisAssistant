@@ -49,7 +49,7 @@ def test_desk_smoke_requires_fresh_operator_opt_in(monkeypatch):
 def test_desk_smoke_uses_isolated_graph_and_only_checks_synthesis(monkeypatch, caplog):
     import main
     factory = MagicMock()
-    monkeypatch.setattr(main, 'build_desk_graph', factory)
+    monkeypatch.setattr('agents.graph.build_desk_graph', factory)
     monkeypatch.setattr('market_data.get_stock_overview', lambda sym: {'price': 123.45})
     factory.return_value.stream.return_value = [
         (AIMessage('private note'), {'langgraph_node': 'market'}),
@@ -480,3 +480,15 @@ class TestSecurityAndValidation:
         assert captured['config'] == {
             'configurable': {'thread_id': f"{_fake_user()['id']}:{THREAD_UUID}"}
         }
+
+
+def test_concurrent_first_chats_share_one_graph(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import main
+    factory = MagicMock()
+    monkeypatch.setattr(main, 'desk', None)
+    monkeypatch.setattr('agents.graph.build_desk_graph', factory)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: main._get_desk(), range(4)))
+    assert all(graph is factory.return_value for graph in results)
+    factory.assert_called_once_with(main.checkpointer)

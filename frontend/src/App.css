@@ -1527,3 +1527,21 @@ input:not([type="range"]):focus, select:focus { outline: 2px solid var(--accent)
   .chat-drawer-form .chat-drawer-input { flex: 1; }
   .stock-actions .rbtn { padding-inline: 6px; }
 }
+
+.backend-wake {
+  position: fixed;
+  z-index: 100;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-2);
+  color: var(--ink-0);
+  font-size: 13px;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}

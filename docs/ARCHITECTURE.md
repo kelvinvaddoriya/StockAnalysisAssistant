@@ -205,7 +205,7 @@ Everything runs on free tiers. There is no cloud account to manage beyond the th
 ### Why this shape
 
 - **Split origins, explicit CORS.** Unlike the old CloudFront setup, the SPA and API are on different hosts. The frontend prefixes `/api/*` calls with `VITE_API_BASE` (`frontend/src/supabase.ts`), and the backend allows the SPA's origin via `ALLOWED_ORIGINS` (`backend/main.py`). A Vercel rewrite proxying `/api/*` would restore same-origin, but it inserts a proxy hop in front of a long-lived SSE stream — not worth the buffering and timeout risk.
-- **Free tier means cold starts.** Render spins the service down after ~15 minutes idle; the next request pays ~30–60s to wake it. This is the main UX cost of leaving AWS.
+- **Free tier means cold starts.** Render spins the service down after ~15 minutes idle; the next request pays ~30–60s to wake it. Bourse starts a shared health request on page load or return to an idle tab. This overlaps startup with authentication and loading the chat UI. Only the first chat loads the analyst graph, and only market or AI requests load yfinance.
 - **Durable checkpointer is not optional here.** Because the process dies on every spin-down, agent memory must live outside it — see §10.
 - **Deploys need no secrets in CI.** Render and Vercel both pull from GitHub directly, so there is no deploy role, no OIDC provider, and no credentials to rotate.
 
@@ -238,8 +238,8 @@ git push origin main
                                            frontend: eslint + tsc + vitest
                                            (no deploy rights)
 
-every 10 min  ──► .github/workflows/keep-warm.yml
-                    curl /api/health — stops the free instance sleeping
+every 7–8 min ──► .github/workflows/keep-warm.yml
+                    curl /api/health — reduces idle shutdowns when GitHub runs on time
 ```
 
 Both platforms watch the repo through their own Git integration, so `main` is the only deploy trigger and GitHub Actions holds no cloud credentials at all.

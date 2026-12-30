@@ -1,8 +1,8 @@
-# Keeps the Render free-tier backend from spinning down.
+# Reduce idle shutdowns on the Render free tier.
 #
 # Free instances sleep after ~15 minutes idle, and the next request pays a
 # 30-60s cold start (measured: 62s) while the user watches a loading animation.
-# A 10-minute ping keeps the instance up.
+# Stagger pings away from the top of the hour and leave room for scheduler drift.
 #
 # Worth knowing:
 #   - Free instances get 750 hours/month and always-on is ~730, so this uses
@@ -14,7 +14,7 @@ name: Keep backend warm
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '3,11,18,26,33,41,48,56 * * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -22,10 +22,12 @@ permissions: {}
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
       # Same origin as the CSP connect-src in frontend/vercel.json — change both.
       - name: Ping /api/health
         run: >
           curl --fail --silent --show-error
-          --max-time 150 --retry 2 --retry-delay 30
+          --connect-timeout 10 --max-time 105 --retry 1 --retry-delay 5
+          --write-out ' HTTP %{http_code} in %{time_total}s\n'
           https://bourse-backend-8bbv.onrender.com/api/health

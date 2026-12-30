@@ -6,6 +6,7 @@ import { Analytics } from '@vercel/analytics/react'
 // the bundle every visitor downloads just to see the login form.
 import '@crayonai/react-ui/styles/index.css'
 import './App.css'
+import { backend } from './backendWake'
 import LoginPage from './LoginPage'
 import { supabase, SUPABASE_CONFIGURED } from './supabase'
 import type { User } from '@supabase/supabase-js'
@@ -97,10 +98,28 @@ function RecoveryForm({ onDone }: { onDone: () => void }) {
 function App() {
   const [user, setUser] = useState<User | null>(null)
   const [checking, setChecking] = useState(SUPABASE_CONFIGURED)
+  const [waking, setWaking] = useState(false)
   const [recoveryMode, setRecoveryMode] = useState(false)
 
   useEffect(() => {
     if (!SUPABASE_CONFIGURED) return
+
+    // Overlap Render startup with sign-in and downloading the chat bundle.
+    let active = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    function wake() {
+      if (document.hidden) return
+      const ready = backend.wake()
+      if (!ready || timer !== undefined) return
+      timer = setTimeout(() => setWaking(true), 2500)
+      void ready.then(() => {
+        clearTimeout(timer)
+        timer = undefined
+        if (active) setWaking(false)
+      })
+    }
+    wake()
+    document.addEventListener('visibilitychange', wake)
 
     supabase.auth.getSession()
       .then(({ data: { session } }) => {
@@ -117,7 +136,12 @@ function App() {
       setUser(session?.user ?? null)
     })
 
-    return () => subscription.unsubscribe()
+    return () => {
+      active = false
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', wake)
+      subscription.unsubscribe()
+    }
   }, [])
 
   if (!SUPABASE_CONFIGURED) {
@@ -173,6 +197,9 @@ function App() {
         </ErrorBoundary>
       ) : (
         <LoginPage />
+      )}
+      {waking && user && !recoveryMode && (
+        <div className="backend-wake" role="status">Connecting to Bourse… This may take a minute.</div>
       )}
       <Analytics />
     </>

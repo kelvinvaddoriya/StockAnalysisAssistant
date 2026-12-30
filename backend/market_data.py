@@ -9,8 +9,8 @@ import functools
 import logging
 import math
 import threading
+from time import monotonic
 
-import yfinance as yf
 from cachetools import TTLCache
 
 from quote_fallback import QuoteUnavailable, fallback_quote
@@ -103,6 +103,7 @@ def clear_all_caches() -> None:
     for cache, lock in _CACHES:
         with lock:
             cache.clear()
+    _profiles.reset()
 
 
 def _clean_num(val):
@@ -245,6 +246,8 @@ def compact_news(items) -> list:
 @ttl_cached(maxsize=256, ttl=5 * _MINUTE, normalize_upper=False)
 def search_tickers(query: str, limit: int = 8) -> list[dict]:
     """Search equities and ETFs by company name or symbol."""
+    import yfinance as yf
+
     if not query:
         return []
     try:
@@ -268,16 +271,99 @@ def search_tickers(query: str, limit: int = 8) -> list[dict]:
         return []
 
 
+class _YahooProfiles:
+    """One bounded queue for Yahoo's multi-request .info endpoint per worker."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        with self.lock:
+            self.retry_at = 0
+            self.delay = 0
+            self.empty_responses = TTLCache(maxsize=2, ttl=60)
+
+    def fetch(self, ticker):
+        import yfinance as yf
+
+        # A slow profile must not stall the rest of the watchlist. After a
+        # cooldown only the lock holder probes Yahoo before the queue resumes.
+        if not self.lock.acquire(timeout=2):
+            return None
+        try:
+            if monotonic() < self.retry_at:
+                return None
+            try:
+                info = yf.Ticker(ticker).info
+            except Exception as exc:
+                status = getattr(getattr(exc, 'response', None), 'status_code', None)
+                message = str(exc).lower()
+                limited = (status in (401, 403, 429) or type(exc).__name__ == 'YFRateLimitError'
+                           or any(s in message for s in ('429', 'rate limited', 'too many requests', 'invalid crumb')))
+                # yfinance can swallow HTTP 401 and then test membership in
+                # None. Require two different tickers before inferring an outage.
+                if isinstance(exc, TypeError) and 'nonetype' in message and 'not iterable' in message:
+                    self.empty_responses[ticker] = True
+                    limited = len(self.empty_responses) >= 2
+                if limited:
+                    self.delay = min(30 * _MINUTE, max(5 * _MINUTE, self.delay * 2))
+                    self.retry_at = monotonic() + self.delay
+                    log.warning('Yahoo profiles paused for %ds (%s)', self.delay, type(exc).__name__)
+                else:
+                    log.info('Full profile unavailable for %s (%s)', ticker, type(exc).__name__)
+                return None
+            if isinstance(info, dict) and any(
+                (_clean_num(info.get(key)) or 0) > 0 for key in ('currentPrice', 'regularMarketPrice')
+            ):
+                self.delay = 0
+                self.empty_responses.clear()
+                return info
+            return None
+        finally:
+            self.lock.release()
+
+
+_profiles = _YahooProfiles()
+_fundamentals = TTLCache(maxsize=256, ttl=30 * _MINUTE)
+_fundamentals_lock = threading.Condition()
+_CACHES.append((_fundamentals, _fundamentals_lock))
+# Only carry company data into a fresh session quote. In particular, never
+# carry currentPrice, change, session dates or volume across the two-minute TTL.
+_PROFILE_FIELDS = """
+    longName shortName sector industry website longBusinessSummary fullTimeEmployees averageVolume
+    marketCap enterpriseValue trailingPE forwardPE trailingPegRatio pegRatio priceToBook priceToSalesTrailing12Months
+    enterpriseToEbitda enterpriseToRevenue beta profitMargins operatingMargins grossMargins returnOnEquity
+    returnOnAssets revenueGrowth earningsGrowth totalRevenue ebitda totalCash totalDebt debtToEquity currentRatio
+    freeCashflow operatingCashflow sharesOutstanding dividendRate dividendYield payoutRatio exDividendDate
+    targetLowPrice targetMeanPrice targetMedianPrice targetHighPrice recommendationKey recommendationMean
+    numberOfAnalystOpinions
+""".split()
+
+
 @ttl_cached(maxsize=256, ttl=2 * _MINUTE)
 def _quote_info(ticker: str) -> dict | None:
-    try:
-        info = yf.Ticker(ticker).info
-        if isinstance(info, dict) and any(
-            (_clean_num(info.get(key)) or 0) > 0 for key in ('currentPrice', 'regularMarketPrice')
-        ):
-            return info
-    except Exception as exc:
-        log.info('Full profile unavailable for %s (%s)', ticker, type(exc).__name__)
+    with _fundamentals_lock:
+        saved = _fundamentals.get(ticker)
+    outage = None
+    if saved is not None:
+        try:
+            fresh = fallback_quote(ticker)
+            if fresh:
+                return {**saved, **fresh}
+        except QuoteUnavailable as exc:
+            outage = exc
+
+    info = _profiles.fetch(ticker)
+    if info:
+        with _fundamentals_lock:
+            _fundamentals[ticker] = {k: info[k] for k in _PROFILE_FIELDS if k in info}
+        return info
+    if outage:
+        raise outage
+    if saved is not None:
+        return None  # The fresh quote lookup already confirmed a missing symbol.
+
     info = fallback_quote(ticker)
     if info:
         log.info('Quote fallback succeeded for %s via %s', ticker, info['quoteSource'])
@@ -384,6 +470,8 @@ def lookup_stock_overview(ticker: str) -> dict | None:
 
 def fetch_history(ticker: str, *, interval: str = '1d', **window):
     """Repair a missing final daily bar only from a matching regular session."""
+    import yfinance as yf
+
     instrument = yf.Ticker(ticker)
     hist = instrument.history(interval=interval, **window)
     if interval != '1d' or hist is None or hist.empty or _clean_num(hist['Close'].iloc[-1]) is not None:
@@ -447,6 +535,8 @@ def get_price_chart(ticker: str, range_key: str = '3m', *, daily: bool = False) 
 @ttl_cached(maxsize=256, ttl=24 * _HOUR)
 def get_financial_statements(ticker: str, period: str = 'annual') -> dict:
     """Return income statement, balance sheet, and cash flow tables."""
+    import yfinance as yf
+
     try:
         t = yf.Ticker(ticker)
         if period == 'quarterly':
@@ -469,6 +559,8 @@ def get_financial_statements(ticker: str, period: str = 'annual') -> dict:
 @ttl_cached(maxsize=256, ttl=6 * _HOUR)
 def get_analyst_forecast(ticker: str) -> dict:
     """Return analyst price targets, consensus recommendations, and EPS/revenue estimates."""
+    import yfinance as yf
+
     try:
         t = yf.Ticker(ticker)
         targets = t.analyst_price_targets if isinstance(t.analyst_price_targets, dict) else {}
@@ -498,6 +590,8 @@ def get_analyst_forecast(ticker: str) -> dict:
 @ttl_cached(maxsize=256, ttl=24 * _HOUR)
 def get_dividends_history(ticker: str) -> dict:
     """Return dividend summary metrics and recent cash payout history."""
+    import yfinance as yf
+
     overview = get_stock_overview(ticker) or {}
     history = []
     try:
@@ -521,6 +615,8 @@ def get_dividends_history(ticker: str) -> dict:
 
 def _company_news(ticker: str) -> list:
     """Find news tagged to another listing of the same company."""
+    import yfinance as yf
+
     name = (get_stock_overview(ticker) or {}).get('name')
     if not name or name == ticker:
         return []
@@ -538,6 +634,8 @@ def _company_news(ticker: str) -> list:
 @ttl_cached(maxsize=256, ttl=15 * _MINUTE)
 def get_stock_news_list(ticker: str) -> list:
     """Return compacted recent news items, falling back to yf.Search when Ticker.news fails."""
+    import yfinance as yf
+
     try:
         raw = yf.Ticker(ticker).news
         if isinstance(raw, list) and raw:
@@ -580,6 +678,8 @@ def _build_screener_query(
     max_pe: float | None,
     min_change: float | None,
 ):
+    import yfinance as yf
+
     clauses = [yf.EquityQuery('eq', ['region', 'us'])]
     if sector:
         clauses.append(yf.EquityQuery('eq', ['sector', sector]))
@@ -604,6 +704,8 @@ def get_screener_results(
     count: int = 25,
 ) -> list[dict]:
     """Run either a predefined Yahoo Finance mover/screener or a custom EquityQuery."""
+    import yfinance as yf
+
     try:
         if preset in ALLOWED_PRESETS:
             resp = yf.screen(preset, count=count)
@@ -661,10 +763,10 @@ def compare_tickers(tickers: list[str], range_key: str = '1y') -> dict:
 
 def get_quotes_batch(tickers: list[str]) -> list[dict]:
     """Fetch live overview snapshots concurrently for a list of watchlist tickers."""
-    cleaned = [t.strip().upper() for t in tickers if t.strip()]
+    cleaned = list(dict.fromkeys(t.strip().upper() for t in tickers if t.strip()))
     if not cleaned:
         return []
-    with ThreadPoolExecutor(max_workers=min(6, len(cleaned))) as pool:
+    with ThreadPoolExecutor(max_workers=min(3, len(cleaned))) as pool:
         results = list(pool.map(get_stock_overview, cleaned))
     return [r for r in results if r is not None]
 
@@ -738,6 +840,8 @@ def _safe_records(t, attr: str, limit: int) -> list[dict]:
 @ttl_cached(maxsize=256, ttl=24 * _HOUR)
 def get_holders_and_insiders(ticker: str) -> dict:
     """Return major holders, institutional holders, insider trades, and upgrades/downgrades."""
+    import yfinance as yf
+
     try:
         t = yf.Ticker(ticker)
         return {
@@ -776,6 +880,8 @@ def _normalize_filing(item: dict) -> dict | None:
 @ttl_cached(maxsize=256, ttl=24 * _HOUR)
 def get_sec_filings(ticker: str) -> list[dict]:
     """Return recent SEC filings (10-K, 10-Q, 8-K) with EDGAR links."""
+    import yfinance as yf
+
     try:
         raw = yf.Ticker(ticker).sec_filings
         if not isinstance(raw, list):

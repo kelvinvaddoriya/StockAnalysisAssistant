@@ -23,7 +23,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 from supabase import create_client, Client as SupabaseClient
 
 # The multi-agent "analyst desk" — supervisor → specialists → synthesizer.
-from agents.graph import build_desk_graph
 from agents.state import SUPERVISOR, SYNTHESIZER
 from market_data import quote_fallback_healthy
 from routes_market import create_market_router
@@ -141,7 +140,20 @@ else:
     checkpointer = InMemorySaver()
     log.warning('DATABASE_URL not set — agent memory is in-process and will not survive a restart')
 
-desk = build_desk_graph(checkpointer)
+# Keep the AI SDKs and graph compilation off the path to liveness. Concurrent
+# first chats still share one graph and the existing persistent checkpointer.
+desk = None
+_desk_lock = threading.Lock()
+
+
+def _get_desk():
+    global desk
+    with _desk_lock:
+        if desk is None:
+            from agents.graph import build_desk_graph
+            desk = build_desk_graph(checkpointer)
+        return desk
+
 
 # ---------------------------------------------------------------------------
 # Request / response models
@@ -531,7 +543,7 @@ def _stream_desk_events(user_content: str, config: dict, chunks: list[str], stre
                         thread_id: str, user_id: str):
     """Stream supervisor think-items and synthesizer tokens, guarding mid-stream faults."""
     try:
-        for mode, payload in desk.stream(
+        for mode, payload in _get_desk().stream(
             {'query': user_content, 'messages': [HumanMessage(user_content)]},
             stream_mode=['updates', 'messages'],
             config=config,
@@ -599,6 +611,7 @@ app.include_router(create_market_router(require_user, lambda: db))
 
 def _check_desk_stream():
     """Run a fixed synthetic turn without a user, DB writes or a checkpointer."""
+    from agents.graph import build_desk_graph
     from market_data import get_stock_overview
     try:
         question = 'What is the latest AAPL regular-session price in USD? Give just the symbol and price.'
