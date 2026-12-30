@@ -26,7 +26,7 @@ def _fake_user():
 
 @pytest.fixture(autouse=True)
 def _clear_caches(monkeypatch):
-    monkeypatch.setattr(market_data, "fallback_quote", lambda ticker: None)
+    monkeypatch.setattr(market_data, "fallback_quote", lambda ticker, **kwargs: None)
     market_data.clear_all_caches()
 
 
@@ -501,7 +501,7 @@ def test_watchlist_backs_off_across_symbols_and_probes_once(monkeypatch):
         MagicMock(info={'currentPrice': 123}), RuntimeError('429'), MagicMock(info={'currentPrice': 100}),
     ])
     monkeypatch.setattr(yf, 'Ticker', provider)
-    fallback = MagicMock(side_effect=lambda sym: {'symbol': sym, 'quoteSource': 'other', 'regularMarketPrice': 95})
+    fallback = MagicMock(side_effect=lambda sym, **kw: {'symbol': sym, 'quoteSource': 'other', 'regularMarketPrice': 95})
     monkeypatch.setattr(market_data, 'fallback_quote', fallback)
 
     quotes = market_data.get_quotes_batch([' nvda', 'SNDK', 'INTC', 'NVDA', 'AMD'])

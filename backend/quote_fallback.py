@@ -63,6 +63,35 @@ def _nasdaq(data, ticker):
     return info
 
 
+def _market_cap(raw):
+    match = re.fullmatch(r'\$?([0-9,]+(?:\.[0-9]+)?)([KMBT]?)', str(raw).strip().upper())
+    if not match:
+        return None
+    scale = {'': 1, 'K': 1e3, 'M': 1e6, 'B': 1e9, 'T': 1e12}
+    amount = _number(match[1])
+    return amount * scale[match[2]] if amount and amount > 0 else None
+
+
+def nasdaq_target(ticker):
+    """Nasdaq's one-year target is distinct from Yahoo's analyst mean."""
+    if not re.fullmatch(r'[A-Z]{1,5}', ticker):
+        return None
+    try:
+        with httpx.Client(timeout=1.5, headers={'User-Agent': 'Bourse/2.0 stock research'}) as client:
+            response = client.get(f'https://api.nasdaq.com/api/quote/{ticker}/summary',
+                                  params={'assetclass': 'stocks'})
+            data = response.raise_for_status().json()['data']
+            if data['symbol'] != ticker:
+                return None
+            value = data['summaryData']['OneYrTarget']['value']
+            price = _number(value)
+            if str(value).startswith('$') and price and price > 0:
+                return price
+    except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError) as exc:
+        log.info('Nasdaq target unavailable for %s (%s)', ticker, type(exc).__name__)
+    return None
+
+
 def _cnbc(payload, ticker):
     row = payload['FormattedQuoteResult']['FormattedQuote'][0]
     if row.get('code') != 0 or row.get('symbol') != ticker or row.get('currencyCode') != 'USD':
@@ -85,6 +114,8 @@ def _cnbc(payload, ticker):
                 day = max(day, stamp.astimezone(eastern).date())
     return {
         'symbol': ticker, 'longName': row.get('name'), 'exchange': row.get('exchange'),
+        'marketCap': _market_cap(row.get('mktcapView')),
+        'trailingPE': _number(row.get('pe')), 'forwardPE': _number(row.get('fpe')),
         'quoteSource': 'CNBC', 'currency': 'USD', 'regularMarketPrice': price,
         'quoteDate': day.isoformat(), 'regularMarketTime': int(session.timestamp()) if session.tzinfo else None,
         'regularMarketPreviousClose': _number(row.get('previous_day_closing')),
@@ -135,19 +166,29 @@ def _chart(payload, ticker):
     return info
 
 
-def fallback_quote(ticker: str) -> dict | None:
-    """Return None only for a confirmed unknown symbol. Bound each provider call."""
-    if not re.fullmatch(r'[A-Z0-9.^=-]{1,15}', ticker):
-        return None
+def _try_history(ticker):
     try:
         info = _history_quote(ticker)
         if info:
             return info
     except Exception as exc:
         log.info('History quote unavailable for %s (%s)', ticker, type(exc).__name__)
+    return None
+
+
+def fallback_quote(ticker: str, *, prefer_cnbc: bool = False) -> dict | None:
+    """Return None only for a confirmed unknown symbol. Bound each provider call."""
+    if not re.fullmatch(r'[A-Z0-9.^=-]{1,15}', ticker):
+        return None
+    us = re.fullmatch(r'[A-Z]{1,5}', ticker)
+    # After an explicit profile limit, try an independent US quote with
+    # valuation metrics before making another request to Yahoo.
+    history_first = not (us and prefer_cnbc)
+    if history_first and (info := _try_history(ticker)):
+        return info
     headers = {'User-Agent': 'Bourse/2.0 stock research'}
     with httpx.Client(timeout=4, headers=headers) as client:
-        if re.fullmatch(r'[A-Z]{1,5}', ticker):
+        if us:
             try:
                 res = client.get('https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol',
                                  params={'symbols': ticker, 'requestMethod': 'quick', 'noform': 1,
@@ -157,6 +198,8 @@ def fallback_quote(ticker: str) -> dict | None:
                     return info
             except (httpx.HTTPError, KeyError, ValueError, IndexError, TypeError, AttributeError) as exc:
                 log.info('CNBC quote unavailable for %s (%s)', ticker, type(exc).__name__)
+            if not history_first and (info := _try_history(ticker)):
+                return info
             try:
                 res = client.get(f'https://api.nasdaq.com/api/quote/{ticker}/info', params={'assetclass': 'stocks'})
                 info = _nasdaq(res.raise_for_status().json().get('data') or {}, ticker)

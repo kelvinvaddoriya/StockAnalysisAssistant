@@ -310,7 +310,7 @@ export default function StockProfileView({
                 <h2 className="stock-name">{overview.name}</h2>
                 {overview.quoteSource && overview.quoteSource !== 'Yahoo Finance' && (
                   <small>
-                    {overview.quoteSource} · Price data only
+                    {overview.quoteSource} · Limited profile
                     {overview.quoteTime ? ` · ${new Date(overview.quoteTime).toLocaleString()}`
                       : overview.quoteDate && ` · ${overview.quoteDate}`}
                   </small>

@@ -25,7 +25,7 @@ from agents.tools import (
 def _clear_tool_caches(monkeypatch):
     import market_data
     market_data.clear_all_caches()
-    monkeypatch.setattr(market_data, "fallback_quote", lambda ticker: None)
+    monkeypatch.setattr(market_data, "fallback_quote", lambda ticker, **kwargs: None)
     for t in ALL_TOOLS:
         if hasattr(t, 'cache_clear'):
             t.cache_clear()

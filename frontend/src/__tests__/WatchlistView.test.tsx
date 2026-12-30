@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import WatchlistView from '../views/WatchlistView'
-import { fetchStockOverview, fetchWatchlist, searchTickers } from '../marketApi'
+import { fetchStockOverview, fetchWatchlist, searchTickers, formatSignedPercent, type StockOverview } from '../marketApi'
 
 vi.mock('../marketApi', () => ({
   fetchWatchlist: vi.fn(),
@@ -10,6 +10,7 @@ vi.mock('../marketApi', () => ({
   formatSignedPercent: vi.fn(),
   formatCompactNumber: vi.fn(),
   formatRatio: vi.fn(),
+  formatCurrency: vi.fn(),
 }))
 
 const entry = { ticker: 'AAPL', notes: '', created_at: '2026-12-29', quote: null }
@@ -79,4 +80,12 @@ describe('watchlist writes', () => {
     await screen.findByText(/Your watchlist is empty/)
     expect(remove).toHaveBeenCalledTimes(2)
   })
+})
+
+it('labels Nasdaq upside separately from the analyst average', async () => {
+  const quote = { price: 100, nasdaqOneYearTarget: 125, targetMeanPrice: null } as StockOverview
+  vi.mocked(fetchWatchlist).mockResolvedValue([{ ...entry, quote }])
+  mount()
+  expect(await screen.findByText(/Nasdaq’s one-year target/)).toBeInTheDocument()
+  expect(formatSignedPercent).toHaveBeenCalledWith(25)
 })

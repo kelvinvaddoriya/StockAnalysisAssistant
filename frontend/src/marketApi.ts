@@ -66,6 +66,7 @@ export interface StockOverview {
   exDividendDate: string | null
   targetLowPrice: number | null
   targetMeanPrice: number | null
+  nasdaqOneYearTarget?: number | null
   targetMedianPrice: number | null
   targetHighPrice: number | null
   recommendationKey: string

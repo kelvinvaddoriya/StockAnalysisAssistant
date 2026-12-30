@@ -130,8 +130,9 @@ export default function WatchlistView({
                 {entries.map(entry => {
                   const q = entry.quote
                   const movement = q?.changePercent == null ? '' : q.changePercent >= 0 ? 'up' : 'down'
-                  const upside = q?.targetMeanPrice && q?.price
-                    ? ((q.targetMeanPrice - q.price) / q.price) * 100
+                  const target = q?.targetMeanPrice ?? q?.nasdaqOneYearTarget
+                  const upside = target && q?.price
+                    ? ((target - q.price) / q.price) * 100
                     : null
                   return (
                     <tr key={entry.ticker}>
@@ -151,6 +152,7 @@ export default function WatchlistView({
                       <td className="num"><span className="mobile-metric">P/E</span>{formatRatio(q?.trailingPE)}</td>
                       <td className={`num ${upside == null ? '' : upside >= 0 ? 'up' : 'down'}`}>
                         <span className="mobile-metric">Target upside</span>{formatSignedPercent(upside)}
+                        {q?.nasdaqOneYearTarget && !q.targetMeanPrice && <sup>*</sup>}
                       </td>
                       <td className="num">
                         <button
@@ -168,6 +170,9 @@ export default function WatchlistView({
               </tbody>
             </table>
           </div>
+        )}
+        {entries.some(({ quote }) => quote?.nasdaqOneYearTarget && !quote.targetMeanPrice) && (
+          <p className="view-sub">* Based on Nasdaq’s one-year target. Other targets use Yahoo’s analyst average.</p>
         )}
       </div>
     </div>

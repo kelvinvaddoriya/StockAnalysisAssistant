@@ -13,7 +13,7 @@ from time import monotonic
 
 from cachetools import TTLCache
 
-from quote_fallback import QuoteUnavailable, fallback_quote
+from quote_fallback import QuoteUnavailable, fallback_quote, nasdaq_target
 
 log = logging.getLogger(__name__)
 
@@ -364,7 +364,10 @@ def _quote_info(ticker: str) -> dict | None:
     if saved is not None:
         return None  # The fresh quote lookup already confirmed a missing symbol.
 
-    info = fallback_quote(ticker)
+    if monotonic() < _profiles.retry_at:
+        info = fallback_quote(ticker, prefer_cnbc=True)
+    else:
+        info = fallback_quote(ticker)
     if info:
         log.info('Quote fallback succeeded for %s via %s', ticker, info['quoteSource'])
     return info
@@ -761,13 +764,27 @@ def compare_tickers(tickers: list[str], range_key: str = '1y') -> dict:
     }
 
 
+@ttl_cached(maxsize=256, ttl=_HOUR)
+def _watchlist_target(ticker):
+    # Cache missing targets too. Refreshing prices should never hammer Nasdaq.
+    return {'nasdaqOneYearTarget': nasdaq_target(ticker)}
+
+
+def _watchlist_quote(ticker):
+    quote = get_stock_overview(ticker)
+    if (quote and quote['quoteSource'] in ('CNBC', 'Nasdaq', 'Yahoo Finance history', 'Yahoo Finance chart')
+            and quote['currency'] == 'USD' and not quote['targetMeanPrice']):
+        return {**quote, **_watchlist_target(ticker)}
+    return quote
+
+
 def get_quotes_batch(tickers: list[str]) -> list[dict]:
     """Fetch live overview snapshots concurrently for a list of watchlist tickers."""
     cleaned = list(dict.fromkeys(t.strip().upper() for t in tickers if t.strip()))
     if not cleaned:
         return []
     with ThreadPoolExecutor(max_workers=min(3, len(cleaned))) as pool:
-        results = list(pool.map(get_stock_overview, cleaned))
+        results = list(pool.map(_watchlist_quote, cleaned))
     return [r for r in results if r is not None]
 
 
