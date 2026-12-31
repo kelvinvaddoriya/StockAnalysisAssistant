@@ -12,6 +12,16 @@ permissions:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: localtest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
 
     steps:
     - uses: actions/checkout@v4
@@ -34,6 +44,8 @@ jobs:
 
     - name: Test with pytest
       working-directory: backend
+      env:
+        BUYBACK_TEST_DSN: postgresql://postgres:localtest@localhost:5432/postgres
       run: uv run pytest -q
 
   frontend:

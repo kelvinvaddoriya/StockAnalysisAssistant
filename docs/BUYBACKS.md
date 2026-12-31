@@ -1,0 +1,97 @@
+# German tender buybacks
+
+Bourse tracks issuer repurchases made by public tender. Use **Buybacks** in the research sidebar. The overview compares market and tender prices. Calendar shows dates in the issuer’s time zone. Results shows quantities and aggregate acceptance. Select a company for individual sources, revision history and the scenario calculator. A dash means unavailable or inapplicable.
+
+## Activation
+
+1. The backend applies [20261230155831_tender_buybacks.sql](../supabase/migrations/20261230155831_tender_buybacks.sql) atomically on startup through the existing database owner, following the watchlist migration pattern. It creates 11 private RLS tables with no public access. Keep the tender schema outside the Supabase exposed schemas. It creates no offers.
+2. Keep the existing backend environment. Set a scheduler token and either administrator setting in the Render dashboard. Put the matching scheduler value in GitHub Actions repository secrets. Never prefix either with `VITE_`.
+3. Deploy the backend and frontend using Bourse’s existing Render and Vercel setup. The backend installs its locked Beautiful Soup and pypdf dependencies via uv. No separate worker is necessary.
+4. Trigger **Sync German tenders** in GitHub Actions to populate both feeds. The in-app admin **Refresh** only checks the direct issuer sources. Inspect the last successful sync, **Review → Recent ingestion logs**, and the official documents. Confirm that non-admin users cannot refresh, publish or see drafts.
+
+| Setting | Location and use |
+| --- | --- |
+| `BUYBACK_ADMIN_EMAIL` | Optional Render bootstrap. Resolves an existing verified Supabase account once to a fixed user ID. Removing this setting and restarting disables that binding. |
+| `BUYBACK_ADMIN_IDS` | Optional comma-separated Supabase Auth user UUIDs on Render. With neither admin setting, refresh and review are disabled. |
+| `BUYBACK_SYNC_TOKEN` | New matching secret on Render and GitHub Actions. Generate at least 32 random bytes, e.g. with `openssl rand -hex 32`. Rotate both copies together. It can start scans, read coverage counts and write reference and news batches. It cannot approve terms. |
+| `DATABASE_URL` | Existing server-only PostgreSQL connection. Also required for the CLI. |
+| `SUPABASE_URL`, `SUPABASE_KEY`, `ALLOWED_ORIGINS` | Existing API authentication and origin settings. |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_BASE` | Existing public frontend configuration. The API base can be omitted for same-origin proxying. |
+| `BUYBACK_TEST_DSN` | Optional local or CI test cluster with database creation permission. Never use a production connection for tests. |
+
+To run a single import from a configured backend shell, export the database connection in the environment first.
+
+```sh
+cd backend
+uv sync --frozen
+uv run python -m buybacks.sync
+```
+
+[The hourly workflow](../.github/workflows/tender-buybacks.yml) uses `17 * * * *` UTC on the default branch. It wakes the existing API and posts to `/api/buybacks/scheduled`. A missing GitHub secret fails the workflow. Update both URLs if the service moves. GitHub timing and free Render availability are best effort. A five-minute cooldown and PostgreSQL advisory lock guard against overlapping starts. Runs abandoned for 15 minutes are marked failed on the next attempt. An admin refresh queues the same job in the API background. A failed or partial scan keeps the previous successful timestamp and verified records. Missing market quotes are logged separately.
+
+## Automatic market discovery
+
+The GitHub runner checks [ESMA FIRDS](https://registers.esma.europa.eu/publication/searchRegister?core=esma_registers_firds_files) for a new full equity snapshot. It validates every part and transforms records for active German regulated markets and multilateral trading facilities selected using [ISO 10383](https://www.iso20022.org/market-identifier-codes). The data is available free through [ESMA Registers](https://registers.esma.europa.eu/publication/legalNoticePage). Bourse filters CFI groups ES, EP, EC, EF, EM, EL and ED, removes expired records, aggregates venue codes by ISIN and counts distinct issuer identifiers. The count includes foreign issuers and depositary receipts. A German ISIN prefix does not establish domicile. The last good snapshot survives failed downloads and implausible drops.
+
+The 26 December 2026 snapshot produced 16,226 instruments, 14,431 issuer identifiers and 758 German ISINs on 49 venue codes. This defines the monitored universe, without claiming every issuer has a tender or every security is primarily listed in Germany.
+
+On each run the worker scans English and translated 15-minute Global Knowledge Graph batches from the [GDELT Project](https://www.gdeltproject.org/). It searches German and English headlines, matches an ISIN or a unique issuer name, and publishes **Market reports** automatically. Articles are never fetched from these links. Only the match, classification, timestamp, hash and URL are retained. The API deduplicates replayed batches, URLs and identical headlines. The first run reads the latest two hours. Subsequent runs retry gaps inside a 48-hour window with up to 20 files per feed per run. Use the optional workflow input `backfill_slot` for one historical UTC interval. A test case is `20261021163000` for Scherzer.
+
+News coverage depends on indexed headlines. Issuer aliases, sites omitted by GDELT and gaps beyond the retry window can be missed. The dashboard shows both feed timestamps separately. These matches never supply trading terms. Publication of verified price, size, acceptance and deadlines uses official documents separately. No operator needs to approve each hourly run or each headline.
+
+## Verified source coverage
+
+The initial backfill looks for German offers from January 2020. These five offers were extracted from live issuer documents during local validation. All five are completed. The archive is partial, with no verified imports for 2022 or 2025.
+
+| Issuer and reference | Mechanism | Accepted / tendered | Aggregate |
+| --- | --- | ---: | ---: |
+| [TLG Immobilien, December 2020](https://www.tlg.de/tlg.de/Data%20Objects/Downloads/Aktienr%C3%BCckkauf/Mitteilung_Endgueltige_Aktienzahl_25012021.pdf) | Auction | 4,486,963 / 4,877,846 | 91.99% |
+| [TLG Immobilien, February 2021](https://www.tlg.de/tlg.de/Data%20Objects/Downloads/Aktienr%C3%BCckkauf/Mitteilung_endgueltige_Aktienzahl_26032021.pdf) | Auction | 1,946,583 / 1,946,583 | 100% |
+| [United Internet, February 2023](https://www.united-internet.de/fileadmin/user_upload/CN_United_Internet_AG_Endergebnis_ARP_010323.pdf) | Fixed | 13,900,000 / 27,553,147 | 50.45% |
+| [Scherzer, May 2024](https://www.scherzer-ag.de/die-scherzer-aktie/aktienrueckkaufangebot-2024/) | Fixed | 2,499,980 / 2,616,105 | 95.56% |
+| [Scherzer, October 2026](https://www.scherzer-ag.de/die-scherzer-aktie/aktienrueckkaufangebot-2026/) | Fixed | 999,926 / 3,303,159 | 30.27% |
+
+[The manifest](../backend/buybacks/archive.json) lists issuer identifiers, security and announcement references, document URLs and reviewed SHA-256 fingerprints. Offer terms and results are parsed at runtime. Only matching source versions with consistent data qualify for unattended import. Historical results create two snapshots without fresh alerts. Changed fingerprints require review and a checked manifest update before automatic verification resumes.
+
+### Access and limits
+
+- Direct document extraction scans allowlisted investor relations pages from [TLG](https://www.tlg.de/investor-relations/aktienruckkauf), [United Internet](https://www.united-internet.de/investor-relations/aktie/aktienrueckkauf/), [Scherzer](https://www.scherzer-ag.de/die-scherzer-aktie/) and [Westag](https://www.westag.de/de/investor-relations/aktie/aktienrueckkauf/). Westag reports several share classes together, so its figures need separate review. More issuers require reviewing their access conditions and adding approved index pages to `ROOTS`.
+- Direct [EQS](https://www.eqs-news.com/legal-notice/) collection is disabled. Its terms require written permission for text and data mining. The tracker can read issuer-hosted releases and copies of final notices linked by issuers. It stores extracted facts, hashes and links rather than full publications.
+- The [Bundesanzeiger](https://www.bundesanzeiger.de/pub/de/start) search depended on session redirects and was unreliable during verification. No suitable public API or licensed bulk feed was established. [Deutsche Börse](https://live.deutsche-boerse.com/disclaimer) limits reuse of downloaded market data. No exchange announcement API or RSS feed with confirmed reuse rights was identified. Obtain the appropriate permissions before adding these sources. The current coverage cannot detect every German tender.
+- The crawler checks robots rules, spaces same-host requests by at least two seconds, respects slower crawl limits, retries transient failures up to twice and defers rate-limited origins. It uses conditional requests, a weekly cache for pinned documents and a limit of 80 URLs per run. It stops starting new fetches after six minutes. HTTPS redirects must stay on the approved origin. Query URLs, scanned images, files over 5 MiB and documents requiring authentication are unsupported. PDF text extraction runs in a bounded subprocess and reads up to 24 pages. German and English patterns extract candidates without AI.
+- Complete new terms on recognized issuer sites publish automatically after issuer and ISIN validation. Matching same-source replacements and consistent recent final results update automatically. Ambiguous notices, partial extracts, multiple share classes, cancellations and conflicting documents stay in review. Check for third-party acquisitions and ordinary exchange purchases. Reject those and irrelevant duplicates. Select an existing tender for amendments or results and preserve its ISIN and stable `offer_ref`. The current JSON editor merges candidate fields and shows existing terms for comparison. Check quantities, announcement date, time offsets and security class before publishing. Use null for unknowns. One review publishes one offer. Mixed-class notices may require separate source documents. Reviews are version-checked to prevent overwriting concurrent edits.
+- The dashboard polls every five minutes while visible and more often during refresh. Alerts cover new tenders, openings, closing within 48 hours, extensions, price and size changes, cancellation, acceptance and final results. The latest 50 are available in the Buybacks panel. Read state is per account and browser. No email, SMS or push service is configured. Alert timing depends on successful synchronization and review.
+
+## Data definitions and checks
+
+Dates use the issuer zone. A German 24:00 deadline is midnight at the beginning of the next day. Year filters use announcement year, then opening or closing year. An offer with no known opening is upcoming until a known deadline passes or a result or cancellation is recorded. No retail quotas or record dates are inferred. CSV uses the listing filters across pages, capped at 10,000 rows. Market and size values use the offer currency. Future countries can supply other identifiers through offer references, IANA zones, ISO currencies and country-specific extractors. The current model requires an ISIN.
+
+- Premium is `100 × (tender price / market price − 1)` at both auction endpoints. The comparison uses the latest snapshot even for past offers. It does not measure historical returns. Bourse checks matching Frankfurt EUR symbols through the existing market provider. The API hides quotes last checked over two hours ago. Trading timestamps can be older on holidays or when data is delayed. During verification PZS.DE and UTDI.DE returned quotes. TLG.DE was unavailable.
+- The issue value is the published amount or, if absent, the maximum shares multiplied by the upper offer price. Aggregate acceptance is accepted shares divided by tendered shares, or an explicitly reported aggregate when totals are unavailable. Zero tendered shares give no calculated ratio. Individual allocations can differ.
+- The calculator uses assumed fractional allocations. Investment equals shares times purchase price plus total fees. Proceeds combine accepted shares at the scenario tender price and the remaining shares at the expected exit price. Profit equals proceeds less investment. ROI divides profit by investment. Break-even purchase price is net proceeds after fees divided by shares. Break-even exit price is the investment still uncovered after tender proceeds divided by remaining shares. At full acceptance there is no exit leg. Taxes and allocation rounding are excluded.
+
+## Tests and operations
+
+Run the standard [CI checks](../.github/workflows/python-app.yml) and the production frontend build. The PostgreSQL integration tests create and drop randomly named temporary databases only when `BUYBACK_TEST_DSN` is set. CI provides PostgreSQL 17. Tests use synthetic documents and controlled failures. The CLI or the authenticated scheduled endpoint is the separate real-source check.
+
+```sh
+(cd backend && uv run --frozen pytest -q)
+(cd frontend && npm run lint && npx tsc -b && npm run test && npm run build)
+```
+
+To pause polling, disable the workflow. Removing the server token prevents scheduler calls. Inspect the admin run log for affected URLs, HTTP status, fingerprint mismatches or failed parsing before retrying. Keep the private tables intact for rollback and auditing.
+
+### Recurring costs
+
+Budget **$0 additional per month** while within existing hosting, provider and automation allowances. No new AI, messaging or paid feed calls are used. Hourly scheduling targets 672–744 runs per month. [GitHub Actions](https://docs.github.com/en/billing/concepts/product-billing/github-actions) includes standard runners for public repositories. For a private repository count actual runner time against the plan, including existing workflows. [Render Free](https://render.com/docs/free) shares 750 instance hours per workspace. An always-running service alone can use 744 hours in a 31-day month. [Supabase Free](https://supabase.com/pricing) allows 500 MB database size. Monitor accumulated logs, source history, traffic and existing usage. Paid feeds, licensed redistribution, extra runner time or hosting upgrades would change the estimate.
+
+### File map
+
+| Area | Files |
+| --- | --- |
+| API integration and dependencies | `backend/main.py`, `backend/pyproject.toml`, `backend/uv.lock`, `backend/requirements.txt` |
+| Tracker backend | `backend/buybacks/` with `__init__.py`, `domain.py`, `api.py`, `store.py`, `sync.py`, `sources.py`, `extract.py`, `pdf_text.py`, `archive.json`, `setup.py`, `automatic.py`, `discovery.py`, `coverage.py` |
+| Navigation and dashboard | `frontend/src/ChatPage.tsx`, `frontend/src/buybacks/` with `BuybacksView.tsx`, `DiscoveryFeed.tsx`, `Details.tsx`, `Review.tsx`, `data.ts`, `buybacks.css` |
+| Migration | `supabase/migrations/20261230155831_tender_buybacks.sql` |
+| Tests and jobs | `backend/tests/test_buybacks.py`, `frontend/src/__tests__/BuybacksView.test.tsx`, `.github/workflows/python-app.yml`, `.github/workflows/tender-buybacks.yml` |
+| Documentation and local CLI files | `README.md`, `docs/BUYBACKS.md`, `.gitignore` |

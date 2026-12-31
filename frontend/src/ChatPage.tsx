@@ -1,6 +1,6 @@
 import {
   ArrowLeft, ArrowUpRight, Calculator, ChartCandlestick, ChartNoAxesCombined, ChevronRight,
-  Columns2, Compass, GitCompareArrows, LogOut, MessageSquare, Moon, PanelLeft, Plus,
+  CalendarRange, Columns2, Compass, GitCompareArrows, LogOut, MessageSquare, Moon, PanelLeft, Plus,
   Search, Sparkles, Star, Sun, Wallet, X, type LucideIcon,
 } from 'lucide-react'
 import { useState, useEffect, useCallback, useRef } from 'react'
@@ -10,6 +10,7 @@ import { chatProcessMessage, displayAnswer, displayStream } from './chatApi'
 import { addToWatchlist, removeFromWatchlist, formatSignedPercent, type WatchlistEntry, type DiscoverStory } from './marketApi'
 import { createWatchlistReader } from './watchlistReader'
 import SettingsPage from './SettingsPage'
+import BuybacksView from './buybacks/BuybacksView'
 import MarketsView from './views/MarketsView'
 import StockProfileView from './views/StockProfileView'
 import CompareView from './views/CompareView'
@@ -207,12 +208,13 @@ function DeleteModal({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-type View = 'chat' | 'discover' | 'markets' | 'stock' | 'compare' | 'watchlist' | 'calculators' | 'settings'
+type View = 'chat' | 'discover' | 'markets' | 'buybacks' | 'stock' | 'compare' | 'watchlist' | 'calculators' | 'settings'
 
 const sections: [View, string, LucideIcon][] = [
   ['chat', 'Enquiries', MessageSquare],
   ['discover', 'Discover', Compass],
   ['markets', 'Markets & screener', ChartCandlestick],
+  ['buybacks', 'Buybacks', CalendarRange],
   ['stock', 'Stock profile', ChartNoAxesCombined],
   ['compare', 'Compare', GitCompareArrows],
   ['watchlist', 'Watchlist', Star],
@@ -559,6 +561,7 @@ export default function ChatPage({ user, onLogout }: Props) {
     chat: { eyebrow: 'Research', title: threadTitle },
     discover: { eyebrow: 'Briefings', title: 'Discover' },
     markets: { eyebrow: 'Research', title: 'Markets & screener' },
+    buybacks: { eyebrow: 'Research', title: 'Buybacks' },
     stock: { eyebrow: 'Stock Profile', title: activeTicker || 'Lookup' },
     compare: { eyebrow: 'Research', title: 'Compare Stocks' },
     watchlist: { eyebrow: 'Portfolio', title: 'Watchlist' },
@@ -716,6 +719,8 @@ export default function ChatPage({ user, onLogout }: Props) {
               onOpenStock={openStock}
               onAskFollowUp={askDiscoverFollowUp}
             />
+          ) : view === 'buybacks' ? (
+            <BuybacksView userId={user.id}/>
           ) : view === 'markets' ? (
             <MarketsView
               watchlistTickers={watchlistTickers}

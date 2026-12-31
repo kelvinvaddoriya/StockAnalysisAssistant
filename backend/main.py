@@ -24,6 +24,8 @@ from supabase import create_client, Client as SupabaseClient
 
 # The multi-agent "analyst desk" — supervisor → specialists → synthesizer.
 from agents.state import SUPERVISOR, SYNTHESIZER
+from buybacks.api import router as buybacks_router
+from buybacks.setup import install as install_buybacks
 from db_reads import execute_select
 from market_data import quote_fallback_healthy
 from routes_market import create_market_router
@@ -130,6 +132,7 @@ if _db_url:
     with _pool.connection() as _conn:
         for _t in ('checkpoint_migrations', 'checkpoints', 'checkpoint_blobs', 'checkpoint_writes'):
             _conn.execute(f'ALTER TABLE IF EXISTS public.{_t} ENABLE ROW LEVEL SECURITY')
+        log.info('Tender tables protected, admin enabled=%s', install_buybacks(_conn))
         if db is not None and ensure_watchlist(_conn):
             log.info('Watchlist migration committed with RLS, four policies and service_role access')
     log.info('Checkpointer: Postgres')
@@ -607,6 +610,7 @@ def chat(request: RequestObject, background_tasks: BackgroundTasks, user: dict =
 
 
 app.include_router(create_market_router(require_user, lambda: db))
+app.include_router(buybacks_router(require_user, _pool if _db_url else None))
 
 
 def _check_desk_stream():

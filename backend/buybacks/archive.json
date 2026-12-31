@@ -1,0 +1,92 @@
+[
+  {
+    "offer_ref": "2020-12",
+    "isin": "DE000A12B8Z4",
+    "ticker": "TLG",
+    "company": "TLG IMMOBILIEN AG",
+    "security": "https://www.tlg.de/investor-relations/aktie/aktieninformationen",
+    "terms": {
+      "url": "https://www.tlg.de/tlg.de/Data%20Objects/Downloads/Aktienr%C3%BCckkauf/TLG_IMMOBILIEN_Angebotsunterlage_11122020.pdf",
+      "sha256": "15884f8442287ced709524713ade5815583ca59060d8e79fe70ef861b6d1ff01"
+    },
+    "results": {
+      "url": "https://www.tlg.de/tlg.de/Data%20Objects/Downloads/Aktienr%C3%BCckkauf/Mitteilung_Endgueltige_Aktienzahl_25012021.pdf",
+      "sha256": "85bc4f206129010fb511081b82d293308d9a0b3a1ba1c3fd49a7380d7390b905"
+    }
+  },
+  {
+    "offer_ref": "2021-02",
+    "isin": "DE000A12B8Z4",
+    "ticker": "TLG",
+    "company": "TLG IMMOBILIEN AG",
+    "security": "https://www.tlg.de/investor-relations/aktie/aktieninformationen",
+    "terms": {
+      "url": "https://www.tlg.de/tlg.de/Data%20Objects/Downloads/Aktienr%C3%BCckkauf/Oeffentliches_Aktienrueckkaufangebot_19022021.pdf",
+      "sha256": "d41f5c72533369d137a7995941f4d9bd1ce7a62853536c481587d13077f4ea51"
+    },
+    "results": {
+      "url": "https://www.tlg.de/tlg.de/Data%20Objects/Downloads/Aktienr%C3%BCckkauf/Mitteilung_endgueltige_Aktienzahl_26032021.pdf",
+      "sha256": "9d6ae5c98dcedea4a167ad45f34ae4dd80e38679c0764b2f8e84338b558dae6c"
+    }
+  },
+  {
+    "offer_ref": "2023-02",
+    "isin": "DE0005089031",
+    "ticker": "UTDI",
+    "company": "United Internet AG",
+    "security": "https://www.united-internet.de/en/investor-relations/share/facts-and-figures/",
+    "terms": {
+      "url": "https://www.united-internet.de/fileadmin/pdf-xml/aktienrueckkauf/United_Internet_Angebotsunterlage_150223.pdf",
+      "sha256": "d5e9acace1432d9b2397e08873d5be185b37c9045b1910365118e72bf8daea0b"
+    },
+    "results": {
+      "url": "https://www.united-internet.de/fileadmin/user_upload/CN_United_Internet_AG_Endergebnis_ARP_010323.pdf",
+      "sha256": "0cc75c0535fba5cb40ac19ae2a22b1c6dd4c137b1b5289e1dda7a6c1dac21709"
+    },
+    "release": {
+      "url": "https://www.united-internet.de/fileadmin/pdf-xml/meldungen/Ad-hoc_United_Internet_AG_ARP_140223.pdf",
+      "sha256": "43369bdcff517d9b750628b0d282b718e22530288c7f04d9ef95bc09402d4344"
+    },
+    "announced": "2023-02-14"
+  },
+  {
+    "offer_ref": "2024-05",
+    "isin": "DE0006942808",
+    "ticker": "PZS",
+    "company": "Scherzer & Co. AG",
+    "security": "https://www.scherzer-ag.de/die-scherzer-aktie/",
+    "terms": {
+      "url": "https://www.scherzer-ag.de/wp-content/uploads/20240528-angebotsunterlage-aktienrueckkauf-scherzer-ag-finale-version.pdf",
+      "sha256": "f3db7c710163b93b0b29cb556332552ec3e2e58ba254916604c5581ec510e8ea"
+    },
+    "results": {
+      "url": "https://www.scherzer-ag.de/wp-content/uploads/aktienrueckkauf-2024-schlussmeldung-bundesanzeiger-05.07.2024.pdf",
+      "sha256": "a0213f4271ef3647f126d16041724bebd15d3748c100ed1bcb28357e002046b8"
+    },
+    "release": {
+      "url": "https://www.scherzer-ag.de/wp-content/uploads/eqs-adhoc-aktienrueckkaufangebot-2024-24.05.2024-web.pdf",
+      "sha256": "29f2af02fc7dcce05e575cf0fd2b8cacb6c847316984d80264c6f4f21d238466"
+    },
+    "announced": "2024-05-24"
+  },
+  {
+    "offer_ref": "2026-10",
+    "isin": "DE0006942808",
+    "ticker": "PZS",
+    "company": "Scherzer & Co. AG",
+    "security": "https://www.scherzer-ag.de/die-scherzer-aktie/",
+    "terms": {
+      "url": "https://www.scherzer-ag.de/wp-content/uploads/20261030_Angebotsunterlage-Aktienrueckkaufangebot-2026-Scherzer-AG_final_web.pdf",
+      "sha256": "a48d6e80f3dfb6ab5fab85d44d4bdbc0026e233b42ba12325bc19364e4973f16"
+    },
+    "results": {
+      "url": "https://www.scherzer-ag.de/wp-content/uploads/Aktienrueckkaufangebot-Schlussmeldung-Bundesanzeiger-04.12.2026.pdf",
+      "sha256": "ab6b78538a4fb5d99811cb0e9d86cc560e0256bc942fddc6d00e2d1aa8a77269"
+    },
+    "release": {
+      "url": "https://www.scherzer-ag.de/wp-content/uploads/EQS-Adhoc-Aktienrueckkaufangebot-2026-21.10.2026.pdf",
+      "sha256": "5a757a9fd04f36d53f26db0c2fb55cadc3b0d314b3ce75530dccf41ae454f8c0"
+    },
+    "announced": "2026-10-21"
+  }
+]

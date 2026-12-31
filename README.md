@@ -1,5 +1,7 @@
 # Bourse
 
+See the [Tender Buyback Tracker guide](docs/BUYBACKS.md) for German issuer coverage, database setup, hourly synchronization, review and calculator assumptions.
+
 A full-stack AI stock-analysis assistant. Ask a question in plain English — a small desk of specialist agents fans out over live market data, a synthesizer merges their findings, and the answer streams back as rich, rendered UI.
 
 > **Looking for how it actually works?** See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — request pipeline, agent graph, auth, data model, hosting topology, CI/CD.
