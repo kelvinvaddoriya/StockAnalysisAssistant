@@ -105,3 +105,18 @@ it('separates news matches from verified offer terms and shows listing coverage'
   expect(screen.getByText('XETA')).toBeVisible()
   expect(within(screen.getByRole('table')).queryByText(/SAP SE/)).toBeNull()
 })
+
+it('identifies an indicative daily price and its actual venue and date', async () => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  const daily = {...item, quote_feed: 'daily', provider: 'Sparcero', indicative: true, quote_venue: 'Hamburg',
+    as_of: '2026-12-30T07:16:00Z', quote_checked: '2027-01-01T10:00:00Z'}
+  fetcher.mockResolvedValueOnce(Response.json({...listing, items: [daily]})).mockResolvedValueOnce(Response.json([]))
+  render(<BuybacksView userId="reader"/>)
+  expect(await screen.findByText('Indicative')).toBeVisible()
+  expect(screen.getByText('DE · Hamburg')).toBeVisible()
+  expect(screen.getByText('30 Dec 2026')).toBeVisible()
+  fireEvent.click(screen.getByText(item.company))
+  const modal = within(screen.getByRole('dialog'))
+  expect(modal.getByText(/reported no volume/)).toHaveTextContent('08:16')
+  expect(modal.getByRole('link', {name: 'Sparcero'})).toHaveAttribute('href', 'https://fileservice.sparcero.com/')
+})

@@ -134,8 +134,9 @@ def database():
                     for _ in range(2):
                         cur.execute(migration.read_text(), prepare=False)
                         cur.execute(migration.with_name('20270101163706_tender_opening_date.sql').read_text())
+                        cur.execute(migration.with_name('20270101165807_tender_market_quotes.sql').read_text(), prepare=False)
                     assert cur.execute("""SELECT count(*) n FROM pg_tables
-                        WHERE schemaname='tender' AND rowsecurity""").fetchone()['n'] == 11
+                        WHERE schemaname='tender' AND rowsecurity""").fetchone()['n'] == 12
                 yield pool
         finally:
             conn.execute(sql.SQL('DROP DATABASE {}').format(sql.Identifier(name)))
@@ -241,7 +242,8 @@ def test_scheduled_discovery_review_amendments_and_failure(database, monkeypatch
         data.update(draft['proposal'])
         assert decide(draft, data, 2).status_code == 200
         with db(database) as cur:
-            cur.execute("INSERT INTO tender.quotes(ticker,price,currency,provider) VALUES('PZS',10,'EUR','test')")
+            cur.execute("""INSERT INTO tender.market_quotes(isin,feed,price,currency,provider,venue,as_of,indicative)
+                VALUES(%s,'daily',10,'EUR','test','Hamburg',now(),false)""", (data['isin'],))
         listing = c.get(PATH + '?q=beispiel&status=completed&year=2099&sort=amount').json()
         row, = listing['items']
         assert row['ratio'] == 75 and row['premium'] == 35 and row['version'] == 3
@@ -522,3 +524,33 @@ def test_conflicting_terms_do_not_publish_in_index_order(database):
             for i, body in enumerate([FORMAL, FORMAL.replace('8,25', '9,50')])}
     sync.import_notices(database, seen, stats)
     assert stats['pending'] == 2 and not stats['imported']
+
+
+def test_exchange_quotes_without_yahoo(database, monkeypatch):
+    from buybacks import quotes
+    from buybacks.venues import Snapshot
+    now = datetime.now(timezone.utc)
+    daily = {}
+    with db(database) as cur:
+        for i, isin in enumerate(sorted(quotes.VENUE_ONLY)):
+            offer = Offer(**{**FIELDS, 'isin': isin, 'ticker': quotes.SYMBOLS[isin], 'exchange': 'Frankfurt'})
+            publish(cur, stage(cur, NOTICE + isin, str(i), {}), offer, 'admin', 0)
+            daily[isin] = Snapshot(10 + i, now - timedelta(days=2), 'Hamburg', True)
+    monkeypatch.setattr('market_data.get_stock_overview', lambda _: pytest.fail('Unexpected Yahoo request'))
+    monkeypatch.setattr(quotes, 'daily_prices', lambda ids: {key: daily[key] for key in ids})
+    assert quotes.refresh_quotes(database) == []
+    app = FastAPI()
+    app.include_router(router(lambda: {'id': 'reader'}, database))
+    c = TestClient(app)
+    for row in c.get(PATH).json()['items']:
+        assert row['market'] == daily[row['isin']].price and row['premium'] is not None
+        assert row['quote_venue'] == 'Hamburg' and row['indicative'] is True
+    assert 'Hamburg' in c.get(PATH + '?export=true').text
+    monkeypatch.setattr(quotes, 'daily_prices', lambda _: {})
+    assert quotes.refresh_quotes(database) == []
+    with db(database) as cur:
+        quotes.save(cur, isin, 'daily', Snapshot(99, now - timedelta(days=3), 'Xetra', False), 'test')
+        assert cur.execute('SELECT price FROM tender.market_quotes WHERE isin=%s', (isin,)).fetchone()['price'] != 99
+        cur.execute("UPDATE tender.market_quotes SET as_of=now()-interval '8 days',checked=now()")
+    assert len(quotes.refresh_quotes(database)) == 3
+    assert all(r['market'] is None and r['premium'] is None for r in c.get(PATH).json()['items'])

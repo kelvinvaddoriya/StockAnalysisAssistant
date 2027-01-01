@@ -25,11 +25,14 @@ function cell(o: Offer, k: Column, open: () => void) {
     case 'company': return <button className="bb-issuer" onClick={open}>
       <strong>{o.company}<ChevronRight size={14}/></strong>
       <small>{[o.ticker, o.isin].filter(Boolean).join(' · ')}</small>
-      <small>{[o.country, o.exchange].filter(Boolean).join(' · ')}</small>
+      <small>{[o.country, o.quote_venue ?? o.exchange].filter(Boolean).join(' · ')}</small>
     </button>
     case 'status': return <span className={'bb-status ' + o.status}>{statuses[o.status]}</span>
     case 'price': return <>{tender(o)}<small>{o.kind === 'auction' ? 'Auction' : 'Fixed price'}</small></>
-    case 'market': return <>{money(o.market, o.currency)}{o.market && <small>{stamp(o.as_of || o.quote_checked, o.zone, false)}</small>}</>
+    case 'market': return <>{money(o.market, o.currency)}{o.market && <>
+      <small>{stamp(o.as_of, o.zone, false)}</small>
+      {o.quote_feed === 'daily' && <small>{o.indicative ? 'Indicative' : 'Last trade'}</small>}
+    </>}</>
     case 'premium': return <span className={o.premium == null ? '' : o.premium >= 0 ? 'up' : (o.premium_high ?? o.premium) < 0 ? 'down' : ''}>
       {percent(o.premium)}{o.premium_high != null && ' – ' + percent(o.premium_high)}</span>
     case 'ratio': return percent(o.ratio)

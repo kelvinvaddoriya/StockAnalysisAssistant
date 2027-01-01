@@ -17,18 +17,25 @@ SORTS = {'company', 'ticker', 'market', 'price', 'premium', 'opens', 'closes', '
          'shares', 'tendered', 'accepted', 'announced', 'verified', 'ratio', 'amount', 'record_date'}
 ROWS = """
 WITH offers AS (
- SELECT o.*,q.price market,q.checked quote_checked,q.as_of,q.provider,
+ SELECT o.*,q.price market,q.checked quote_checked,q.as_of,q.provider,q.venue quote_venue,
+    q.indicative,q.feed quote_feed,
     100*(o.price/q.price-1) premium,
     COALESCE(100.0*o.accepted/nullif(o.tendered,0),o.reported_ratio) ratio,
     CASE WHEN o.cancelled THEN 'cancelled' WHEN o.result THEN 'completed'
       WHEN now()>=o.closes THEN 'closed'
       WHEN o.opens_on <= (now() AT TIME ZONE o.zone)::date THEN 'open'
       WHEN o.opens IS NULL OR now()<o.opens THEN 'upcoming' ELSE 'open' END status
- FROM tender.offers o LEFT JOIN tender.quotes q ON q.ticker=o.ticker AND q.currency=o.currency
-    AND o.country='DE' AND o.exchange='Frankfurt' AND q.checked>now()-interval '2 hours'
+ FROM tender.offers o LEFT JOIN LATERAL (
+    SELECT * FROM tender.market_quotes m
+    WHERE m.isin=o.isin AND m.currency=o.currency AND o.country='DE'
+      AND m.as_of BETWEEN now()-interval '7 days' AND now()
+      AND (m.feed='daily' OR m.checked > now()-interval '2 hours')
+    ORDER BY m.as_of DESC, m.feed LIMIT 1
+ ) q ON true
 )
 """
-EXPORT = ('company ticker isin offer_ref country exchange currency market provider as_of quote_checked '
+EXPORT = ('company ticker isin offer_ref country exchange currency market provider quote_venue quote_feed indicative '
+          'as_of quote_checked '
           'kind price high final_price premium premium_high announced record_date opens opens_on closes zone '
           'shares amount amount_basis tendered accepted ratio reported_ratio status source verified').split()
 
@@ -199,4 +206,4 @@ def register_sync(api, pool, require_admin, available):
         if report['outcome'] != 'ok':
             raise HTTPException(503, 'Check the buyback ingestion log')
         fields = ('outcome', 'checked', 'issuer_sites', 'published', 'completed', 'versions', 'by_isin', 'pending', 'catalog')
-        return {k: report[k] for k in fields}
+        return {**{k: report[k] for k in fields}, 'missing_quotes': report['unavailable_quotes']}

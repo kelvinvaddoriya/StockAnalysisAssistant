@@ -18,6 +18,7 @@ export type Offer = {
   announced: string | null, opens: string | null, opens_on?: string | null, closes: string | null, record_date: string | null,
   tendered: Amount, accepted: Amount, shares: Amount, amount: Amount, amount_basis?: string,
   reported_ratio: Amount, ratio: Amount, verified: string, source: string,
+  quote_venue: string | null, indicative: boolean | null, quote_feed: 'daily' | 'intraday' | null,
   as_of: string | null, quote_checked: string | null, provider: string | null,
   version: number, provenance: Record<string, string>,
 }

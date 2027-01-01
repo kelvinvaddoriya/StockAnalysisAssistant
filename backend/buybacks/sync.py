@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from .automatic import automatic
 from .issuers import HOSTS
+from .quotes import refresh_quotes
 from .sources import AGENT, ARCHIVE, INDEXES, Fetcher
 from .store import clock_alerts, db, historical, stage
 
@@ -42,33 +43,6 @@ def keep_current(pool, stop):
         except Exception:
             log.exception('Could not run automatic tender refresh')
         stop.wait(300)
-
-
-def refresh_quotes(pool):
-    from market_data import get_stock_overview
-    with db(pool) as cur:
-        tickers = cur.execute("""SELECT DISTINCT o.ticker FROM tender.offers o
-          LEFT JOIN tender.quotes q ON q.ticker=o.ticker
-          WHERE country='DE' AND o.ticker IS NOT NULL AND o.exchange='Frankfurt'
-            AND (q.checked IS NULL OR q.checked < now()-interval '15 minutes')
-          LIMIT 20""").fetchall()
-    missing = []
-    for row in tickers:
-        ticker = row['ticker']
-        try:
-            q = get_stock_overview(ticker + '.DE')
-            if not q or q['currency'] != 'EUR' or q['symbol'].upper() != ticker + '.DE' or not q['price']:
-                missing.append(ticker)
-                continue
-            with db(pool) as cur:
-                cur.execute("""INSERT INTO tender.quotes(ticker,price,currency,provider,as_of)
-                    VALUES(%s,%s,%s,%s,%s) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,
-                    currency=excluded.currency,provider=excluded.provider,as_of=excluded.as_of,checked=now()""",
-                            (ticker, q['price'], q['currency'], q['quoteSource'], q['quoteTime'] or q['quoteDate']))
-        except Exception as exc:
-            log.warning('Tender quote unavailable: %s', type(exc).__name__)
-            missing.append(ticker)
-    return missing
 
 
 def resume_sources(pool, fetcher, now, queue):

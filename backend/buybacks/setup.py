@@ -14,9 +14,11 @@ def install(conn):
         if not conn.execute("""SELECT 1 FROM information_schema.columns
                 WHERE table_schema='tender' AND table_name='offers' AND column_name='opens_on'""").fetchone():
             conn.execute(MIGRATION.with_name('20270101163706_tender_opening_date.sql').read_text())
+        if not conn.execute("SELECT to_regclass('tender.market_quotes')").fetchone()[0]:
+            conn.execute(MIGRATION.with_name('20270101165807_tender_market_quotes.sql').read_text(), prepare=False)
         secure = conn.execute("""SELECT count(*) FROM pg_tables
             WHERE schemaname='tender' AND rowsecurity""").fetchone()[0]
-        if secure < 11:
+        if secure < 12:
             raise RuntimeError('Incomplete tender migration')
         email = os.getenv('BUYBACK_ADMIN_EMAIL')
         if email:

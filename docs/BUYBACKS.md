@@ -4,7 +4,7 @@ Bourse tracks issuer repurchases made by public tender. Use **Buybacks** in the 
 
 ## Activation
 
-1. The backend applies [20261230155831_tender_buybacks.sql](../supabase/migrations/20261230155831_tender_buybacks.sql) atomically on startup through the existing database owner, following the watchlist migration pattern. It creates 11 private RLS tables with no public access. Keep the tender schema outside the Supabase exposed schemas. It creates no offers. The [opening date migration](../supabase/migrations/20270101163706_tender_opening_date.sql) runs on existing and new installations. It adds a nullable date for documents that state a day without a time.
+1. The backend applies [20261230155831_tender_buybacks.sql](../supabase/migrations/20261230155831_tender_buybacks.sql) atomically on startup through the existing database owner, following the watchlist migration pattern. The initial schema creates 11 private RLS tables with no public access. Keep the tender schema outside the Supabase exposed schemas. It creates no offers. The [opening date migration](../supabase/migrations/20270101163706_tender_opening_date.sql) runs on existing and new installations. It adds a nullable date for documents that state a day without a time. The [quote migration](../supabase/migrations/20270101165807_tender_market_quotes.sql) adds a twelfth protected table keyed by ISIN and feed. The previous ticker cache remains intact for rollback.
 2. Keep the existing backend environment. Set a scheduler token and either administrator setting in the Render dashboard. Put the matching scheduler value in GitHub Actions repository secrets. Never prefix either with `VITE_`.
 3. Deploy the backend and frontend using Bourse’s existing Render and Vercel setup. The backend installs its locked Beautiful Soup and pypdf dependencies via uv. No separate worker is necessary.
 4. Trigger **Sync German tenders** in GitHub Actions to populate both feeds. The in-app admin **Refresh** only checks the direct issuer sources. Inspect the last successful sync, **Review → Recent ingestion logs**, and the official documents. Confirm that non-admin users cannot refresh, publish or see drafts.
@@ -79,6 +79,16 @@ These six original offers use a separate manifest.
 
 [The manifest](../backend/buybacks/archive.json) lists issuer identifiers, security and announcement references, document URLs and reviewed SHA-256 fingerprints. Offer terms and results are parsed at runtime. Only matching source versions with consistent data qualify for unattended import. Historical results create two snapshots without fresh alerts. Changed fingerprints require review and a checked manifest update before automatic verification resumes.
 
+### Market prices
+
+Bourse reads the [Sparcero daily MiFID II files](https://fileservice.sparcero.com/) using its [documented script interface](https://fileservice.sparcero.com/format.html). They cover completed UTC days and require no account or API key. The [provider licence](https://sparcero.com/mifid-ii-data-licence/) covers free display. Revisit licensing before charging for the data. The tracker does not scrape the exchange websites.
+
+Each run checks the file manifest. The loader verifies byte counts and SHA-256, streams bounded archives, and caches only matches in memory by file checksum and security list. Xetra and regional exchanges including Hamburg supply the first two files. Frankfurt and Tradegate provide additional coverage when needed. All files come through a single distributor. If it is down, previously stored prices remain available for up to seven days from the original quote time.
+
+A matching ISIN, supported venue and segment, EUR denomination, valid timestamp and positive finite price are required. The newest session wins. Within that day the last positive-volume trade takes priority over a price reported without volume. Bourse labels the latter **Indicative**. These daily observations are neither live quotes nor guaranteed closing prices. The exchange shown alongside the price is the source venue and can differ from the original offer listing.
+
+A1OS, SMW and TLG use only these venue files. Other verified symbols may also get an intraday snapshot from the existing provider when newer. Intraday checks expire in two hours. Quotes from either feed expire after seven days even if a refresh repeats the same price timestamp. No quote means no premium. Missing symbols appear in the sync response and server log.
+
 ### Access and limits
 
 - In addition to the eight feeds above, the tracker scans approved pages from [TLG](https://www.tlg.de/investor-relations/aktienruckkauf), [United Internet](https://www.united-internet.de/investor-relations/aktie/aktienrueckkauf/), [Scherzer](https://www.scherzer-ag.de/die-scherzer-aktie/), [Brockhaus Technologies](https://www.brockhaus-technologies.com/de/news/investoren-news/) and [Westag](https://www.westag.de/de/investor-relations/aktie/aktienrueckkauf/). Westag reports several share classes together, so its figures need separate review. For new sources, check access conditions, add the approved index and security in `issuers.py`, and test the document format.
@@ -92,7 +102,7 @@ These six original offers use a separate manifest.
 
 Dates use the issuer zone. A German 24:00 deadline is midnight at the beginning of the next day. Year filters use announcement year, then opening or closing year. An offer with no known opening is upcoming until a known deadline passes or a result or cancellation is recorded. No retail quotas or record dates are inferred. CSV uses the listing filters across pages, capped at 10,000 rows. Market and size values use the offer currency. Future countries can supply other identifiers through offer references, IANA zones, ISO currencies and country-specific extractors. The current model requires an ISIN.
 
-- Premium is `100 × (tender price / market price − 1)` at both auction endpoints. The comparison uses the latest snapshot even for past offers. It does not measure historical returns. Bourse checks matching Frankfurt EUR symbols through the existing market provider. The API hides quotes last checked over two hours ago. Trading timestamps can be older on holidays or when data is delayed. During verification PZS.DE and UTDI.DE returned quotes. TLG.DE was unavailable.
+- Premium is `100 × (tender price / market price − 1)` at both auction endpoints. The comparison uses the latest snapshot even for past offers. It does not measure historical returns. The table, calculator and CSV use the same dated market snapshot. Indicative prices can differ from actual execution prices.
 - The issue value is the published amount or, if absent, the maximum shares multiplied by the upper offer price. Aggregate acceptance is accepted shares divided by tendered shares, or an explicitly reported aggregate when totals are unavailable. Zero tendered shares give no calculated ratio. Individual allocations can differ.
 - The calculator uses assumed fractional allocations. Investment equals shares times purchase price plus total fees. Proceeds combine accepted shares at the scenario tender price and the remaining shares at the expected exit price. Profit equals proceeds less investment. ROI divides profit by investment. Break-even purchase price is net proceeds after fees divided by shares. Break-even exit price is the investment still uncovered after tender proceeds divided by remaining shares. At full acceptance there is no exit leg. Taxes and allocation rounding are excluded.
 
@@ -115,6 +125,7 @@ Budget **$0 additional per month** while within existing hosting, provider and a
 
 | Area | Files |
 | --- | --- |
+| Market snapshots | `backend/buybacks/venues.py`, `backend/buybacks/quotes.py` |
 | API integration and dependencies | `backend/main.py`, `backend/pyproject.toml`, `backend/uv.lock`, `backend/requirements.txt` |
 | Tracker backend | `backend/buybacks/` with `__init__.py`, `domain.py`, `api.py`, `store.py`, `sync.py`, `sources.py`, `extract.py`, `pdf_text.py`, `archive.json`, `setup.py`, `automatic.py`, `discovery.py`, `coverage.py` |
 | Navigation and dashboard | `frontend/src/ChatPage.tsx`, `frontend/src/buybacks/` with `BuybacksView.tsx`, `DiscoveryFeed.tsx`, `Details.tsx`, `Review.tsx`, `data.ts`, `buybacks.css` |

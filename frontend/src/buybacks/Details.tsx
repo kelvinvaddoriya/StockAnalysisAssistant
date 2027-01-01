@@ -48,8 +48,8 @@ export default function Details({ offer: o, close }: {offer: Offer, close: () =>
     return () => { c.abort(); modal.close() }
   }, [o.id])
   const metrics = [
-    ['Market price', money(o.market, o.currency)], ['Offer price', tender(o)],
-    ['Premium vs current price', percent(o.premium) + (o.premium_high != null ? ' – ' + percent(o.premium_high) : '')],
+    [o.indicative ? 'Indicative price' : 'Market price', money(o.market, o.currency)], ['Offer price', tender(o)],
+    ['Premium vs quoted price', percent(o.premium) + (o.premium_high != null ? ' – ' + percent(o.premium_high) : '')],
     ['Settlement price', money(o.final_price ?? (o.status === 'completed' && o.kind === 'fixed' ? o.price : null), o.currency)],
     ['Announced', stamp(o.announced)], ['Record date', stamp(o.record_date)],
     ['Opened', stamp(o.opens ?? o.opens_on ?? null, o.zone)], ['Deadline', stamp(o.closes, o.zone)], ['Issue size', qty(o.shares) + ' shares'],
@@ -59,13 +59,19 @@ export default function Details({ offer: o, close }: {offer: Offer, close: () =>
   ]
   return <dialog ref={dialog} className="bb-dialog" aria-label="Offer details and calculator"
     onCancel={e => {e.preventDefault(); close()}}>
-    <header><div><h2>{o.company}</h2><p>{o.ticker} · {o.isin} · {o.exchange} · {o.country}</p></div>
+    <header><div><h2>{o.company}</h2><p>{[o.ticker, o.isin, o.quote_venue ?? o.exchange, o.country].filter(Boolean).join(' · ')}</p></div>
       <button className="icon-btn" onClick={close} aria-label="Close offer"><X size={20}/></button></header>
     <div className="bb-body">
       <div className="bb-line"><strong>{statuses[o.status]} · {o.kind === 'auction' ? 'Auction' : 'Fixed price'}</strong><Source url={o.source}/></div>
       <dl className="bb-metrics">{metrics.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-      <p>{o.market ? 'Snapshot from ' + o.provider + ' · ' + stamp(o.as_of || o.quote_checked) : 'No recent quote available.'}
-        {' '}Historical premiums use the latest available quote.</p>
+      <p>{o.market ? <>
+        {o.quote_feed === 'daily' ? <>{o.indicative ? 'Indicative price' : 'Last trade'} from {o.quote_venue}
+          {' via '}<Source url="https://fileservice.sparcero.com/" label="Sparcero"/> (daily file)</>
+          : <>Snapshot from {o.provider}</>}
+        {' · '}{stamp(o.as_of, o.zone)}.
+        {o.indicative && ' The exchange reported no volume at this price.'}
+        {' '}Historical premiums use the latest available quote.
+      </> : 'No recent quote available.'}</p>
       <p>Actual acceptance uses published accepted and tendered totals when available. It can differ from individual allocations.</p>
       <Calculator offer={o}/>
       <h3>Sources &amp; revisions</h3>
