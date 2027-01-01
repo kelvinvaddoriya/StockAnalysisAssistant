@@ -1,5 +1,7 @@
 """One bounded synchronization. Run with python -m buybacks.sync after migration."""
 from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 import logging
 import os
 import time
@@ -9,6 +11,7 @@ import httpx
 from psycopg.types.json import Jsonb
 
 from .automatic import automatic
+from .issuers import HOSTS
 from .sources import AGENT, ARCHIVE, INDEXES, Fetcher
 from .store import clock_alerts, db, historical, stage
 
@@ -84,7 +87,9 @@ def resume_sources(pool, fetcher, now, queue):
 def fetch_source(pool, fetcher, url, archive, stats, now):
     with db(pool) as cur:
         cached = cur.execute("SELECT * FROM tender.sources WHERE url=%s", (url,)).fetchone() or {}
-    if url in archive and cached.get('checked') and not cached.get('failure') and (
+    closed = (cached.get('extracted') or {}).get('closes', '9999')[:10] < (now.date() - timedelta(days=30)).isoformat()
+    historical_pdf = urlsplit(url).hostname in HOSTS and url.lower().endswith('.pdf') and closed
+    if (url in archive or historical_pdf) and cached.get('checked') and not cached.get('failure') and (
             cached['checked'] > now - timedelta(days=7)):
         item = cached
     else:
@@ -103,25 +108,48 @@ def fetch_source(pool, fetcher, url, archive, stats, now):
     return item
 
 
-def stage_notice(pool, url, archive, item, stats):
+def stage_notice(pool, url, archive, item, stats, *, conflict=False):
     mismatch = False
     if url in archive:
         entry, key = archive[url]
         mismatch = entry[key]['sha256'] != item['digest']
     if mismatch or (url not in archive and item['extracted']):
         with db(pool) as cur:
-            draft = stage(cur, url, item['digest'], item['extracted'],
-                          'Changed archive fingerprint' if mismatch else 'Verify terms and issuer')
-            if draft:
-                published = False
-                if not mismatch:
-                    try:
-                        published = automatic(cur, draft)
-                    except ValueError:
-                        pass  # Keep the draft for review.
-                stats['imported' if published else 'pending'] += 1
+            patch = {k: v for k, v in item['extracted'].items() if not k.startswith('_')}
+            draft = stage(cur, url, item['digest'], patch,
+                          'Changed archive fingerprint' if mismatch else 'Verify terms and issuer',
+                          checked=item.get('checked'))
+            if conflict or mismatch:
+                stats['pending'] += int(bool(draft))
+            else:
+                resolve_notice(cur, draft, url, item, stats)
     if mismatch:
         stats['errors'].append({'url': url, 'error': 'Archive changed'})
+
+
+def resolve_notice(cur, draft, url, item, stats):
+    # A missing original may arrive after an amendment or result. Retry only the same pending version.
+    fresh = draft is not None
+    if not draft and urlsplit(url).hostname in HOSTS:
+        draft = cur.execute("""SELECT * FROM tender.documents WHERE url=%s AND digest=%s
+            AND state='pending' AND id=(SELECT max(id) FROM tender.documents WHERE url=%s)
+            FOR UPDATE""", (url, item['digest'], url)).fetchone()
+    if not draft:
+        return
+    try:
+        if automatic(cur, draft, item['extracted']):
+            stats['imported'] += 1
+            return
+    except ValueError:
+        pass
+    if fresh:
+        stats['pending'] += 1
+
+
+def notice_order(pair):
+    patch = pair[1]['extracted']
+    return (2 if patch.get('result') else 1 if '_previous_price' in patch else 0,
+            patch.get('_dated') or patch.get('opens_on') or patch.get('opens', ''))
 
 
 def import_archive(pool, seen, stats):
@@ -148,7 +176,7 @@ def collect(pool, fetcher, stats):
     queue = list(dict.fromkeys([*INDEXES, *archive]))
     resume_sources(pool, fetcher, now, queue)
     for position, url in enumerate(queue):
-        if position >= 80 or time.monotonic() - started > 360:
+        if position >= 120 or time.monotonic() - started > 360:
             stats['errors'].append({'error': 'Run limit reached'})
             break
         try:
@@ -157,7 +185,8 @@ def collect(pool, fetcher, stats):
             for link in item['links']:
                 if link not in queue and link.replace(',-', '-') not in queue:
                     queue.append(link)
-            stage_notice(pool, url, archive, item, stats)
+            if urlsplit(url).hostname not in HOSTS:
+                stage_notice(pool, url, archive, item, stats)
         except Exception as exc:
             reason = type(exc).__name__
             if isinstance(exc, httpx.HTTPStatusError):
@@ -170,6 +199,50 @@ def collect(pool, fetcher, stats):
                         ON CONFLICT(url) DO UPDATE SET failure=excluded.failure,retry_after=excluded.retry_after""",
                             (url, reason, retry))
     import_archive(pool, seen, stats)
+    import_notices(pool, seen, stats)
+
+
+def import_notices(pool, seen, stats):
+    # Indexes often show results first. Never settle against stale terms during a partial issuer scan.
+    failed = [HOSTS.get(urlsplit(e.get('url', '')).hostname) for e in stats['errors']]
+    stats['issuer_sites'] = len({urlsplit(u).hostname for u in INDEXES if u in seen})
+    if any('url' not in e for e in stats['errors']):
+        return
+    direct = [(u, v) for u, v in seen.items() if v['extracted'] and urlsplit(u).hostname in HOSTS]
+    conflicts = conflicting_notices(direct)
+    for url, item in sorted(direct, key=notice_order):
+        if HOSTS[urlsplit(url).hostname] not in failed:
+            stage_notice(pool, url, {}, item, stats, conflict=url in conflicts)
+
+
+def conflicting_notices(direct):
+    # The first document listed is not necessarily the authoritative version.
+    groups = {}
+    for url, item in direct:
+        patch = item['extracted']
+        kind, stamp = notice_order((url, item))
+        stamp = patch.get('_closed_on') or stamp[:10]
+        if stamp:
+            key = (HOSTS[urlsplit(url).hostname]['isin'], kind, stamp)
+            groups.setdefault(key, {})[url] = patch
+    conflicts = set()
+    for group in groups.values():
+        first = next(iter(group.values()))
+        if any(other != first for other in group.values()):
+            conflicts.update(group)
+    return conflicts
+
+
+def catalog_digest(cur):
+    """Compare deployments with a local replay without exporting individual offers or user data."""
+    cur.execute("SET LOCAL TIME ZONE 'UTC'")
+    cur.execute("""SELECT isin,offer_ref,opens,opens_on,closes,price,high,final_price,shares,
+                   tendered,accepted,reported_ratio,result,cancelled,version FROM tender.offers
+                   ORDER BY isin,offer_ref""")
+    digest = hashlib.sha256()
+    for row in cur:
+        digest.update(json.dumps(row, sort_keys=True, default=str).encode())
+    return digest.hexdigest()
 
 
 def run(pool, run_id, *, fetcher=None, quotes=None):
@@ -182,8 +255,12 @@ def run(pool, run_id, *, fetcher=None, quotes=None):
             clock_alerts(cur)
         stats['unavailable_quotes'] = (quotes or refresh_quotes)(pool)
         with db(pool) as cur:
-            stats['published'] = cur.execute("SELECT count(*) n FROM tender.offers").fetchone()['n']
-            stats['versions'] = cur.execute("SELECT count(*) n FROM tender.versions").fetchone()['n']
+            stats['catalog'] = catalog_digest(cur)
+            stats.update(cur.execute("""SELECT count(*) published, count(DISTINCT isin) issuers,
+                         count(*) FILTER (WHERE result) completed,
+                         (SELECT count(*) FROM tender.versions) versions FROM tender.offers""").fetchone())
+            stats['by_isin'] = {r['isin']: r['n'] for r in cur.execute(
+                "SELECT isin,count(*) n FROM tender.offers GROUP BY isin ORDER BY isin LIMIT 50")}
         outcome = 'ok' if not stats['errors'] else ('partial' if stats['checked'] else 'failed')
     except Exception as exc:
         stats['errors'].append({'error': type(exc).__name__})
@@ -192,6 +269,9 @@ def run(pool, run_id, *, fetcher=None, quotes=None):
         with db(pool) as cur:
             cur.execute("UPDATE tender.runs SET outcome=%s,detail=%s,finished=now() WHERE id=%s",
                         (outcome, Jsonb(stats), run_id))
+    log.info('Tender catalog %s', stats.get('catalog'))
+    log.info('Tender coverage sites=%s securities=%s completed=%s pending_new=%s',
+             stats.get('issuer_sites'), stats.get('issuers'), stats.get('completed'), stats['pending'])
     log.info('Tender sync %s checked=%s new=%s published=%s versions=%s errors=%s missing_quotes=%s',
              outcome, stats['checked'], stats['imported'], stats.get('published'), stats.get('versions'),
              stats['errors'][:5], stats.get('unavailable_quotes'))

@@ -4,7 +4,7 @@ Bourse tracks issuer repurchases made by public tender. Use **Buybacks** in the 
 
 ## Activation
 
-1. The backend applies [20261230155831_tender_buybacks.sql](../supabase/migrations/20261230155831_tender_buybacks.sql) atomically on startup through the existing database owner, following the watchlist migration pattern. It creates 11 private RLS tables with no public access. Keep the tender schema outside the Supabase exposed schemas. It creates no offers.
+1. The backend applies [20261230155831_tender_buybacks.sql](../supabase/migrations/20261230155831_tender_buybacks.sql) atomically on startup through the existing database owner, following the watchlist migration pattern. It creates 11 private RLS tables with no public access. Keep the tender schema outside the Supabase exposed schemas. It creates no offers. The [opening date migration](../supabase/migrations/20270101163706_tender_opening_date.sql) runs on existing and new installations. It adds a nullable date for documents that state a day without a time.
 2. Keep the existing backend environment. Set a scheduler token and either administrator setting in the Render dashboard. Put the matching scheduler value in GitHub Actions repository secrets. Never prefix either with `VITE_`.
 3. Deploy the backend and frontend using Bourse’s existing Render and Vercel setup. The backend installs its locked Beautiful Soup and pypdf dependencies via uv. No separate worker is necessary.
 4. Trigger **Sync German tenders** in GitHub Actions to populate both feeds. The in-app admin **Refresh** only checks the direct issuer sources. Inspect the last successful sync, **Review → Recent ingestion logs**, and the official documents. Confirm that non-admin users cannot refresh, publish or see drafts.
@@ -43,7 +43,30 @@ News coverage depends on indexed headlines. Issuer aliases, sites omitted by GDE
 
 ## Verified source coverage
 
-The initial backfill looks for German offers from January 2020. These six offers were extracted from live issuer documents during local validation. All six are completed. The archive is partial, with no verified imports for 2022 or 2025.
+The 1 January 2027 validation found 21 offers across 12 issuers, including 19 with results. Direct monitoring covers 13 issuer sites. Westag has mixed share classes. The archive starts in 2020 and remains partial.
+
+### Automatic issuer feeds
+
+[Approved issuer feeds](../backend/buybacks/issuers.py) bind a company and security to specific indexes. An issuer needs no previous archive record. The collector follows tender links on these pages and reads the documents at runtime. All for One also links to its own media host, restricted to the investor relations directory with a separate robots check.
+
+| Index | Offers found | Evidence and limits |
+| --- | ---: | --- |
+| [7C Solarparken](https://solarparken.com/aktie.php) | 3 | The 2025 result raised the cap. Reported overall percentages are retained without estimating accepted counts. |
+| [Aumann](https://www.aumann.com/investor-relations/aktienrueckkauf) | 2 | Each has separate original terms, a price increase and a result. |
+| [DATRON](https://www.datron.de/de/investor-relations) | 4 | The 2020 release gives an acquired count without a tendered total. |
+| [MBB](https://www.mbb.com/ir/aktie/aktienrueckkauf.html) | 1 | The closing release comes from [issuer news](https://www.mbb.com/ir/news.html). |
+| [All for One](https://www.all-for-one.com/de/company/investoren/aktie/aktienruckkaufprogramme/) | 1 | Priority allotment applies. The aggregate uses actual accepted and tendered totals. |
+| [Medios](https://investors.medios.group/aktie/aktienrueckkauf) | 1 | The allocation quote alone does not establish an exact accepted count. |
+| [SM Wirtschaftsberatungs](https://www.smw-ag.de/investor-relations/corporate-news/) | 1 | Both the offer and the full acceptance announcement are HTML. |
+| [CLERE](https://www.clere.de/clere-aktie/) | 2 | Both windows have closed. The linked pages give no matching results. No quote symbol is assumed. |
+
+New fixed-price offers require a matching issuer, ISIN, EUR consideration, maximum shares and acceptance window. Date-only openings use the Berlin calendar day for status and are shown without a clock time. The deadline must include a time. The scanner applies terms before amendments and results, even on reverse-chronological pages. A price increase must repeat the original price, cap and ISIN and fall inside the window. A dated result without an explicit deadline must repeat the ISIN and cap and uniquely match a closing within the last 14 days of that release. A result without an ISIN requires an exact company, approved site, closing day and matching price or size. Competing versions, unresolved identities and failed downloads cannot select a winner by page order. Missing originals can be matched on a later scan. An explicitly rejected document stays rejected.
+
+No API key or AI service is required. The scheduler reports counts and a digest over normalized public offer fields for comparison with a local replay. Prices from a live quote provider are excluded from this digest. A missing market quote leaves the premium blank and does not invalidate issuer terms.
+
+### Fingerprinted archive
+
+These six original offers use a separate manifest.
 
 | Issuer and reference | Mechanism | Accepted / tendered | Aggregate |
 | --- | --- | ---: | ---: |
@@ -58,10 +81,10 @@ The initial backfill looks for German offers from January 2020. These six offers
 
 ### Access and limits
 
-- Direct document extraction scans allowlisted investor relations pages from [TLG](https://www.tlg.de/investor-relations/aktienruckkauf), [United Internet](https://www.united-internet.de/investor-relations/aktie/aktienrueckkauf/), [Scherzer](https://www.scherzer-ag.de/die-scherzer-aktie/), [Brockhaus Technologies](https://www.brockhaus-technologies.com/de/news/investoren-news/) and [Westag](https://www.westag.de/de/investor-relations/aktie/aktienrueckkauf/). Westag reports several share classes together, so its figures need separate review. More issuers require reviewing their access conditions and adding approved index pages to `ROOTS`.
+- In addition to the eight feeds above, the tracker scans approved pages from [TLG](https://www.tlg.de/investor-relations/aktienruckkauf), [United Internet](https://www.united-internet.de/investor-relations/aktie/aktienrueckkauf/), [Scherzer](https://www.scherzer-ag.de/die-scherzer-aktie/), [Brockhaus Technologies](https://www.brockhaus-technologies.com/de/news/investoren-news/) and [Westag](https://www.westag.de/de/investor-relations/aktie/aktienrueckkauf/). Westag reports several share classes together, so its figures need separate review. For new sources, check access conditions, add the approved index and security in `issuers.py`, and test the document format.
 - Direct [EQS](https://www.eqs-news.com/legal-notice/) collection is disabled. Its terms require written permission for text and data mining. The tracker can read issuer-hosted releases and copies of final notices linked by issuers. It stores extracted facts, hashes and links rather than full publications.
 - The [Bundesanzeiger](https://www.bundesanzeiger.de/pub/de/start) search depended on session redirects and was unreliable during verification. No suitable public API or licensed bulk feed was established. [Deutsche Börse](https://live.deutsche-boerse.com/disclaimer) limits reuse of downloaded market data. No exchange announcement API or RSS feed with confirmed reuse rights was identified. Obtain the appropriate permissions before adding these sources. The current coverage cannot detect every German tender.
-- The crawler checks robots rules, spaces same-host requests by at least two seconds, respects slower crawl limits, retries transient failures up to twice and defers rate-limited origins. It uses conditional requests, a weekly cache for pinned documents and a limit of 80 URLs per run. It stops starting new fetches after six minutes. HTTPS redirects must stay on the approved origin. Query URLs, scanned images, files over 5 MiB and documents requiring authentication are unsupported. PDF text extraction runs in a bounded subprocess and reads up to 24 pages. German and English patterns extract candidates without AI.
+- The crawler checks robots rules, spaces same-host requests by at least two seconds, respects slower crawl limits, retries transient failures up to twice and defers rate-limited origins. It uses conditional requests, a weekly cache for pinned documents and older dated tender PDFs and a limit of 120 URLs per run. It stops starting new fetches after six minutes. HTTPS redirects must stay on the approved origin. Query URLs, scanned images, files over 5 MiB and documents requiring authentication are unsupported. PDF text extraction runs in a bounded subprocess and reads up to 24 pages. German and English patterns extract candidates without AI.
 - Complete new terms on recognized issuer sites publish automatically after issuer and ISIN validation. Matching same-source replacements and consistent recent final results update automatically. Ambiguous notices, partial extracts, multiple share classes, cancellations and conflicting documents stay in review. Check for third-party acquisitions and ordinary exchange purchases. Reject those and irrelevant duplicates. Select an existing tender for amendments or results and preserve its ISIN and stable `offer_ref`. The current JSON editor merges candidate fields and shows existing terms for comparison. Check quantities, announcement date, time offsets and security class before publishing. Use null for unknowns. One review publishes one offer. Mixed-class notices may require separate source documents. Reviews are version-checked to prevent overwriting concurrent edits.
 - The dashboard polls every five minutes while visible and more often during refresh. Alerts cover new tenders, openings, closing within 48 hours, extensions, price and size changes, cancellation, acceptance and final results. The latest 50 are available in the Buybacks panel. Read state is per account and browser. No email, SMS or push service is configured. Alert timing depends on successful synchronization and review.
 

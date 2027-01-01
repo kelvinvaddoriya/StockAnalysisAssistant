@@ -13,6 +13,8 @@ from urllib.robotparser import RobotFileParser
 import httpx
 from bs4 import BeautifulSoup
 
+from .notices import notice
+from .issuers import HOSTS, YEAR_PAGE, feed_link
 from .extract import EXCLUDE, TENDER, html_text, parse
 
 ARCHIVE = json.loads(Path(__file__).with_name('archive.json').read_text())
@@ -22,6 +24,7 @@ ROOTS = {
     'www.tlg.de': ['/investor-relations/aktienruckkauf'],
     'www.westag.de': ['/de/investor-relations/aktie/aktienrueckkauf/'],
     'www.brockhaus-technologies.com': ['/de/news/investoren-news/'],
+    **{host: feed['indexes'] if host != feed.get('documents') else [] for host, feed in HOSTS.items()},
 }
 AGENT = 'BourseTenderTracker/1.0 (+https://stock-analysis-assistant.vercel.app/)'
 INDEXES = ['https://' + host + path for host, paths in ROOTS.items() for path in paths]
@@ -33,6 +36,9 @@ TERMS = re.compile(r'aktienr(?:ü|ue|u)ckkaufs?angebot|r(?:ü|ue)ck(?:erwerbs|ka
 
 def safe(url):
     u = urlsplit(url)
+    feed = HOSTS.get(u.netloc)
+    if feed and u.netloc == feed.get('documents') and not u.path.startswith(feed['prefix']):
+        return False
     return (len(url) <= 500 and u.scheme == 'https' and u.netloc in ROOTS and not u.query and not u.fragment
             and not re.search(r'(?:\.\.|\\|[\x00-\x1f]|/wp-admin/|/login|/typo3/)', unquote(u.path), re.I))
 
@@ -46,16 +52,22 @@ def discover(data, url):
             continue
         try:
             link = str(httpx.URL(urljoin(url, raw)))
-            if not safe(link) or link == url or urlsplit(link).netloc != urlsplit(url).netloc:
+            if not safe(link) or link == url:
                 continue
         except (ValueError, httpx.InvalidURL):
             continue
-        label = unquote(link) + ' ' + a.get_text(' ', strip=True)
-        if re.search(r'(?<!\d)20[01]\d(?!\d)', label):
-            continue
-        if (TERMS.search(label) or TENDER.search(label)) and not EXCLUDE.search(label):
+        if relevant_link(url, link, a.get_text(' ', strip=True)):
             links.append(link)
     return list(dict.fromkeys(links))[:40]
+
+
+def relevant_link(url, link, title):
+    label = unquote(link) + ' ' + title
+    if re.search(r'(?<!\d)20[01]\d(?!\d)', label) or EXCLUDE.search(label):
+        return False
+    if urlsplit(url).netloc in HOSTS:
+        return feed_link(url, link, title)
+    return urlsplit(link).netloc == urlsplit(url).netloc and (TERMS.search(label) or TENDER.search(label))
 
 
 class Blocked(Exception):
@@ -171,11 +183,12 @@ def decode(url, body, headers, cache):
             raise ValueError('Unexpected document type')
         result['links'] = discover(body, url)
         raw = html_text(body)
-        if url in INDEXES and 'westag.de/' not in url:
+        if (url in INDEXES and 'westag.de/' not in url) or YEAR_PAGE.fullmatch(urlsplit(url).path):
             return result
     # Incomplete and multi-offer announcements are always drafts.
     try:
-        proposal = parse(raw)
+        issuer = HOSTS.get(urlsplit(url).netloc)
+        proposal = notice(raw, issuer) if issuer else parse(raw)
     except (ValueError, OverflowError):
         proposal = {'review': 'Check ambiguous dates or quantities against the original.'}
     if proposal.get('closes', '9999') < '2020':
@@ -183,6 +196,6 @@ def decode(url, body, headers, cache):
     if not body.startswith(b'%PDF'):
         # Ignore dynamic markup, while still detecting changes to unparsed terms.
         result['digest'] = hashlib.sha256(' '.join(raw.split()).encode()).hexdigest()
-    if proposal or (TENDER.search(raw[:3500]) and not EXCLUDE.search(raw[:500])):
+    if proposal or (not issuer and TENDER.search(raw[:3500]) and not EXCLUDE.search(raw[:500])):
         result['extracted'] = proposal or {'review': 'Check issuer and offer details'}
     return result

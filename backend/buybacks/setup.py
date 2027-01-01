@@ -11,6 +11,9 @@ def install(conn):
         conn.execute("SELECT pg_advisory_xact_lock(hashtext('bourse.tender.install'))")
         if not conn.execute("SELECT to_regclass('tender.universe')").fetchone()[0]:
             conn.execute(MIGRATION.read_text(), prepare=False)
+        if not conn.execute("""SELECT 1 FROM information_schema.columns
+                WHERE table_schema='tender' AND table_name='offers' AND column_name='opens_on'""").fetchone():
+            conn.execute(MIGRATION.with_name('20270101163706_tender_opening_date.sql').read_text())
         secure = conn.execute("""SELECT count(*) FROM pg_tables
             WHERE schemaname='tender' AND rowsecurity""").fetchone()[0]
         if secure < 11:

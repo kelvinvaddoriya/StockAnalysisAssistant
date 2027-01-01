@@ -29,13 +29,13 @@ def clock_alerts(cur):
             alert(cur, row['id'], name, instant)
 
 
-def stage(cur, url, digest, proposal, reason='New announcement'):
+def stage(cur, url, digest, proposal, reason='New announcement', *, checked=None):
     latest = cur.execute("""SELECT * FROM tender.documents WHERE url=%s ORDER BY id DESC LIMIT 1""",
                          (url,)).fetchone()
     if latest and latest['digest'] == digest:
         if latest['state'] == 'published' and latest['reviewed_by'] != 'verified-archive':
-            cur.execute("UPDATE tender.offers SET verified=now() WHERE id=%s AND source=%s",
-                        (latest['offer_id'], url))
+            cur.execute("UPDATE tender.offers SET verified=COALESCE(%s,now()) WHERE id=%s AND source=%s",
+                        (checked, latest['offer_id'], url))
         return None
     old = cur.execute("""SELECT o.* FROM tender.documents d JOIN tender.offers o ON o.id=d.offer_id
                          WHERE d.url=%s AND d.state='published' ORDER BY d.id DESC LIMIT 1""", (url,)).fetchone()
@@ -85,7 +85,8 @@ def publish(cur, doc, offer, reviewer, expected, *, evidence=None):
         cur.execute("""INSERT INTO tender.versions(offer_id,version,document_id,snapshot,changed)
             VALUES(%s,%s,%s,%s,%s)""", (oid, version, doc['id'], Jsonb(snapshot), changed))
         # Never announce historical imports as new opportunities.
-        if reviewer != 'verified-archive' and (old or not offer.closes or offer.closes > datetime.now(timezone.utc)):
+        live = not offer.closes or offer.closes > datetime.now(timezone.utc)
+        if reviewer not in ('verified-archive', 'issuer-backfill') and (old or live):
             for name in events(old, data):
                 alert(cur, oid, name, version)
     for name, instant in date_events(data):

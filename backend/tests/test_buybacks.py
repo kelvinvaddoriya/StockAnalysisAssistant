@@ -133,6 +133,7 @@ def database():
                 with db(pool) as cur:
                     for _ in range(2):
                         cur.execute(migration.read_text(), prepare=False)
+                        cur.execute(migration.with_name('20270101163706_tender_opening_date.sql').read_text())
                     assert cur.execute("""SELECT count(*) n FROM pg_tables
                         WHERE schemaname='tender' AND rowsecurity""").fetchone()['n'] == 11
                 yield pool
@@ -214,7 +215,8 @@ def test_scheduled_discovery_review_amendments_and_failure(database, monkeypatch
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         monkeypatch.setattr(sync, 'Fetcher', lambda _: Fetcher(client, lambda s: None))
-        assert c.post(PATH + '/scheduled', headers=auth).json() == dict(outcome='ok', checked=2)
+        scan = c.post(PATH + '/scheduled', headers=auth).json()
+        assert scan['outcome'] == 'ok' and scan['checked'] == 2 and scan['published'] == 0
         assert c.post(PATH + '/scheduled', headers=auth).json()['outcome'] == 'skipped'
         assert c.post(PATH + '/refresh').status_code == 429
         advance()
@@ -386,3 +388,137 @@ def test_issuer_window_and_split_allocation_results():
     results = parse('Aktienrückkaufangebot. Es wurden insgesamt 1.200 Aktien wirksam angedient. '
                     '900 Aktien zurückerworben. Insgesamt hat Beispiel 1.000 eigene Aktien erworben.')
     assert results == {'result': True, 'accepted': 1000, 'tendered': 1200}
+
+
+def test_approved_document_hosts_and_new_issuer_indexes():
+    from buybacks.domain import valid_isin
+    from buybacks.issuers import FEEDS
+    from buybacks.sources import safe
+
+    for host, issuer in FEEDS.items():
+        assert valid_isin(issuer['isin'])
+        assert all(safe('https://' + host + path) for path in issuer['indexes'])
+    cdn = 'https://cdn.all-for-one.com/corporate-media/company/investor_relations/'
+    link = cdn + '2027/angebotsunterlage.pdf'
+    html = ''.join(f'<a href="{u}">Angebotsunterlage</a>' for u in [
+        link, link, cdn + '../other.pdf', link + '?extra', 'https://www.datron.de/angebot.pdf',
+        'https://cdn.all-for-one.com/unapproved/angebot.pdf', 'https://other.invalid/doc.pdf'])
+    index = next(u for u in INDEXES if 'www.all-for-one.com' in u)
+    assert discover(html, index) == [link]
+    assert not discover(html, BASE)
+    assert not discover(html, link)
+    assert discover('<a href="/aktienrueckkauf2028/">2028</a>', 'https://www.clere.de/clere-aktie/') == [
+        'https://www.clere.de/aktienrueckkauf2028/']
+
+
+FORMAL = ('Freiwilliges öffentliches Aktienrückkaufangebot der Aumann AG an ihre Aktionäre '
+          'zum Erwerb von bis zu 1.800 Stückaktien ISIN DE000A2DAM03 gegen Zahlung einer Geldleistung '
+          'in Höhe von EUR 8,25 je Aktie Annahmefrist: Montag, den 03. Juni 2024 bis '
+          'Freitag, den 21. Juni 2024, 24:00 Uhr')
+INCREASE = ('Änderung der Angebotsunterlage Aktienrückkaufangebot der Aumann AG bis zu 1.800 Stückaktien '
+            'ISIN DE000A2DAM03 Änderung des Angebotspreises Der Angebotspreis von ursprünglich '
+            'EUR 8,25 je Aumann-Aktie auf EUR 9,50 je Aumann-Aktie erhöht. '
+            'Die weiteren Bedingungen des Angebots bleiben unverändert. Beelen, 12. Juni 2024')
+FINAL = ('Ergebnis des Aktienrückkaufangebots der Aumann AG ISIN DE000A2DAM03 '
+         'Im Rahmen des bis zum 21. Juni 2024 befristeten Aktienrückkaufangebots wurden '
+         '2.500 Stückaktien der Aumann AG angedient. Bis zu 1.800 Aktien. '
+         'Weitere Stücke mit einer Zuteilungsquote von rund 55 %. '
+         'Es wurden damit insgesamt 1.780 Stückaktien zurück erworben.')
+
+
+def test_date_only_and_partial_totals():
+    from buybacks.issuers import FEEDS
+    from buybacks.notices import notice
+    issuer = FEEDS['www.aumann.com']
+    patch = notice(FORMAL, issuer)
+    assert 'opens' not in patch and patch['opens_on'] == '2024-06-03'
+    assert patch['closes'] == '2024-06-22T00:00:00+02:00'
+    with pytest.raises(ValueError):
+        notice(FORMAL.replace('DE000A2DAM03', 'DE0006942808'), issuer)
+    with pytest.raises(ValueError):
+        notice(FORMAL.replace('EUR', 'USD'), issuer)
+    with pytest.raises(ValueError):
+        notice(FORMAL + ' in Höhe von EUR 7,80 je Aktie', issuer)
+    assert not notice('Übernahmeangebot ' + FORMAL, issuer)
+    assert not notice('Aumann AG kauft Aktien über die Börse zurück', issuer)
+    assert notice(FORMAL + ' Stammaktien und Vorzugsaktien', issuer).get('review')
+    result = notice(FINAL.split('Es wurden')[0] + 'Die endgültige Annahmequote beträgt rd. 61,0%.', issuer)
+    assert result['reported_ratio'] == '61.0' and result['tendered'] == 2500 and 'accepted' not in result
+    assert 'reported_ratio' not in notice(FINAL, issuer)
+
+
+def test_direct_feed_newest_first_replay_and_missing_documents(database, monkeypatch):
+    from buybacks.sources import decode
+    index = 'https://www.aumann.com/investor-relations/aktienrueckkauf'
+    origin = 'https://www.aumann.com/'
+    monkeypatch.setattr(sync, 'INDEXES', [index])
+    monkeypatch.setattr(sync, 'ARCHIVE', [])
+    pages = {'result': FINAL, 'change': INCREASE}
+
+    class Feed:
+        blocked = {}
+
+        def get(self, url, cache):
+            if url == index:
+                html = ''.join(f'<a href="/{k}.pdf">Angebotsunterlage</a>' for k in pages)
+                return decode(url, html.encode(), {'content-type': 'text/html'}, {})
+            text = pages[url.removeprefix(origin)[:-4]]
+            if text is None:
+                raise Blocked('Offline')
+            monkeypatch.setattr('buybacks.sources.pdf_text', lambda _: text)
+            return decode(url, b'%PDF' + text.encode(), {}, cache)
+
+    def scan():
+        with db(database) as cur:
+            cur.execute("UPDATE tender.runs SET started=now()-interval '2 hours'")
+        return sync.run(database, sync.claim(database), fetcher=Feed(), quotes=lambda _: [])
+
+    assert scan()['pending'] == 2
+    pages['terms'] = FORMAL
+    pages['change'] = None
+    assert scan()['outcome'] == 'partial'
+    pages['change'] = INCREASE
+    report = scan()
+    assert report['published'] == report['completed'] == 1
+    assert report['versions'] == 3 and report['pending'] == 0
+    replay = scan()
+    assert replay['imported'] == 0 and replay['catalog'] == report['catalog']
+    with db(database) as cur:
+        row, = cur.execute('SELECT * FROM tender.offers').fetchall()
+        assert row['price'] == 9.5 and row['accepted'] == 1780 and row['tendered'] == 2500
+        assert row['provenance']['price'] == origin + 'change.pdf'
+        assert row['provenance']['opens_on'] == origin + 'terms.pdf'
+        assert row['provenance']['accepted'] == origin + 'result.pdf'
+        assert not cur.execute('SELECT * FROM tender.alerts').fetchall()
+        assert not cur.execute("SELECT * FROM tender.documents WHERE state='pending'").fetchall()
+    app = FastAPI()
+    app.include_router(router(lambda: {'id': 'reader'}, database))
+    response = TestClient(app).get(PATH + '?sort=opens&year=2024').json()['items'][0]
+    assert response['opens_on'] == '2024-06-03' and response['opens'] is None
+    assert float(response['ratio']) == 71.2
+
+
+def test_results_require_matching_dates_and_terms(database):
+    from buybacks.issuers import FEEDS
+    from buybacks.notices import notice
+    issuer = FEEDS['www.aumann.com']
+    stats = {'pending': 0, 'imported': 0}
+    for i, body in enumerate([FORMAL, INCREASE.replace('8,25', '7,25'), FINAL.replace('21. Juni', '20. Juni'),
+                              FINAL.replace('1.800', '1.900'), FINAL.replace('1.780', '2.000')]):
+        sync.stage_notice(database, f'https://www.aumann.com/{i}.pdf', {},
+                          dict(digest=str(i), extracted=notice(body, issuer)), stats)
+    assert stats == {'pending': 4, 'imported': 1}
+    with db(database) as cur:
+        row, = cur.execute('SELECT * FROM tender.offers').fetchall()
+        assert not row['result'] and row['version'] == 1 and row['price'] == 8.25
+
+
+def test_conflicting_terms_do_not_publish_in_index_order(database):
+    from buybacks.issuers import FEEDS
+    from buybacks.notices import notice
+    issuer = FEEDS['www.aumann.com']
+    stats = {'errors': [], 'pending': 0, 'imported': 0}
+    seen = {f'https://www.aumann.com/{i}.pdf': dict(digest=str(i), extracted=notice(body, issuer))
+            for i, body in enumerate([FORMAL, FORMAL.replace('8,25', '9,50')])}
+    sync.import_notices(database, seen, stats)
+    assert stats['pending'] == 2 and not stats['imported']

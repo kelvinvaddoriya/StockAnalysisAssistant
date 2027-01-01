@@ -31,6 +31,7 @@ class Offer(BaseModel):
     final_price: Money | None = None
     announced: date | None = None
     record_date: date | None = None
+    opens_on: date | None = None
     opens: AwareDatetime | None = None
     closes: AwareDatetime | None = None
     shares: Count | None = None
@@ -53,6 +54,9 @@ class Offer(BaseModel):
             raise ValueError('Provide an announcement date or tender window')
         if self.opens and self.closes and self.opens >= self.closes:
             raise ValueError('Opening must precede closing')
+        if self.opens_on and (self.opens or not self.closes or self.opens_on > self.closes.astimezone(tz).date()
+                              or (self.announced and self.announced > self.opens_on)):
+            raise ValueError('Invalid calendar opening')
         start = self.opens or self.closes
         if start and self.announced and self.announced > start.astimezone(tz).date():
             raise ValueError('Invalid announcement date')
@@ -109,6 +113,8 @@ def date_events(row, now=None):
     now = now or datetime.now(timezone.utc)
     if row['result'] or row['cancelled'] or (row['closes'] and row['closes'] <= now):
         return
+    if row.get('opens_on') and row['opens_on'] <= now.astimezone(ZoneInfo(row['zone'])).date():
+        yield 'opened', row['opens_on'].isoformat()
     if row['opens'] and row['opens'] <= now:
         yield 'opened', row['opens'].astimezone(timezone.utc).isoformat()
     if row['closes'] and row['closes'] - now <= timedelta(hours=48):

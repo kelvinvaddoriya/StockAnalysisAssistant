@@ -8,7 +8,7 @@ type ReviewList = {pending: Draft[], runs: Fields[], matches: { version: number,
 const template = {
   company: '', isin: '', ticker: null, offer_ref: '', country: 'DE', currency: 'EUR', zone: 'Europe/Berlin',
   exchange: null, kind: 'fixed', price: null, high: null, final_price: null, announced: null,
-  record_date: null, opens: null, closes: null, shares: null, amount: null, tendered: null,
+  record_date: null, opens: null, opens_on: null, closes: null, shares: null, amount: null, tendered: null,
   accepted: null, reported_ratio: null, result: false, cancelled: false,
 }
 

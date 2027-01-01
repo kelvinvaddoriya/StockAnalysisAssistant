@@ -22,13 +22,14 @@ WITH offers AS (
     COALESCE(100.0*o.accepted/nullif(o.tendered,0),o.reported_ratio) ratio,
     CASE WHEN o.cancelled THEN 'cancelled' WHEN o.result THEN 'completed'
       WHEN now()>=o.closes THEN 'closed'
+      WHEN o.opens_on <= (now() AT TIME ZONE o.zone)::date THEN 'open'
       WHEN o.opens IS NULL OR now()<o.opens THEN 'upcoming' ELSE 'open' END status
  FROM tender.offers o LEFT JOIN tender.quotes q ON q.ticker=o.ticker AND q.currency=o.currency
     AND o.country='DE' AND o.exchange='Frankfurt' AND q.checked>now()-interval '2 hours'
 )
 """
 EXPORT = ('company ticker isin offer_ref country exchange currency market provider as_of quote_checked '
-          'kind price high final_price premium premium_high announced record_date opens closes zone '
+          'kind price high final_price premium premium_high announced record_date opens opens_on closes zone '
           'shares amount amount_basis tendered accepted ratio reported_ratio status source verified').split()
 
 
@@ -65,7 +66,7 @@ def filter_clause(q, year, status, kind):
         filters.append('kind=%s')
         params.append(kind)
     if year:
-        filters.append('EXTRACT(YEAR FROM COALESCE(announced,(opens AT TIME ZONE zone)::date,'
+        filters.append('EXTRACT(YEAR FROM COALESCE(announced,opens_on,(opens AT TIME ZONE zone)::date,'
                        '(closes AT TIME ZONE zone)::date))=%s')
         params.append(year)
     clause = ' FROM offers WHERE ' + ' AND '.join(filters)
@@ -104,7 +105,8 @@ def router(require_user, pool):
         if sort not in SORTS:
             raise HTTPException(422, 'Invalid sort column')
         clause, params = filter_clause(q, year, status, kind)
-        order = 'COALESCE(amount,shares*COALESCE(high,price))' if sort == 'amount' else sort
+        order = {'amount': 'COALESCE(amount,shares*COALESCE(high,price))',
+                 'opens': 'COALESCE(opens,opens_on::timestamp AT TIME ZONE zone)'}.get(sort, sort)
         order += (' DESC' if desc else ' ASC') + ' NULLS LAST,id'
         with db(pool) as cur:
             total = cur.execute(ROWS + ' SELECT count(*) n' + clause, params).fetchone()['n']
@@ -196,4 +198,5 @@ def register_sync(api, pool, require_admin, available):
         report = run(pool, job)
         if report['outcome'] != 'ok':
             raise HTTPException(503, 'Check the buyback ingestion log')
-        return {'outcome': 'ok', 'checked': report['checked']}
+        fields = ('outcome', 'checked', 'issuer_sites', 'published', 'completed', 'versions', 'by_isin', 'pending', 'catalog')
+        return {k: report[k] for k in fields}

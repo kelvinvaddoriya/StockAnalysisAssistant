@@ -15,7 +15,7 @@ export type Offer = {
   exchange: string | null, currency: string, country: string, zone: string,
   kind: 'auction' | 'fixed', status: keyof typeof statuses,
   price: Amount, high: Amount, final_price: Amount, market: Amount, premium: Amount, premium_high: Amount,
-  announced: string | null, opens: string | null, closes: string | null, record_date: string | null,
+  announced: string | null, opens: string | null, opens_on?: string | null, closes: string | null, record_date: string | null,
   tendered: Amount, accepted: Amount, shares: Amount, amount: Amount, amount_basis?: string,
   reported_ratio: Amount, ratio: Amount, verified: string, source: string,
   as_of: string | null, quote_checked: string | null, provider: string | null,

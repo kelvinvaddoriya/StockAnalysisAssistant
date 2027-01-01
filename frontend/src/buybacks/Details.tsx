@@ -52,9 +52,9 @@ export default function Details({ offer: o, close }: {offer: Offer, close: () =>
     ['Premium vs current price', percent(o.premium) + (o.premium_high != null ? ' – ' + percent(o.premium_high) : '')],
     ['Settlement price', money(o.final_price ?? (o.status === 'completed' && o.kind === 'fixed' ? o.price : null), o.currency)],
     ['Announced', stamp(o.announced)], ['Record date', stamp(o.record_date)],
-    ['Opened', stamp(o.opens, o.zone)], ['Deadline', stamp(o.closes, o.zone)], ['Issue size', qty(o.shares) + ' shares'],
+    ['Opened', stamp(o.opens ?? o.opens_on ?? null, o.zone)], ['Deadline', stamp(o.closes, o.zone)], ['Issue size', qty(o.shares) + ' shares'],
     [o.amount_basis ?? 'Issue value', money(o.amount, o.currency)], ['Shares tendered', qty(o.tendered)],
-    ['Shares accepted', qty(o.accepted)], ['Actual aggregate acceptance', percent(o.ratio)],
+    ['Shares accepted', qty(o.accepted)], [o.accepted == null && o.reported_ratio != null ? 'Issuer-reported acceptance' : 'Actual aggregate acceptance', percent(o.ratio)],
     ['Last verified', stamp(o.verified)],
   ]
   return <dialog ref={dialog} className="bb-dialog" aria-label="Offer details and calculator"

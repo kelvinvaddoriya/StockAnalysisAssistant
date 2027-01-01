@@ -36,7 +36,7 @@ function cell(o: Offer, k: Column, open: () => void) {
     case 'amount': return <>{money(o.amount, o.currency, true)}<small>{o.amount_basis}</small></>
     case 'shares': case 'accepted': case 'tendered': return qty(o[k])
     default: {
-      const [date, time] = stamp(o[k], o.zone).split(', ')
+      const [date, time] = stamp(k === 'opens' ? o.opens ?? o.opens_on ?? null : o[k], o.zone).split(', ')
       return <>{date}<small>{time}</small></>
     }
   }
