@@ -88,5 +88,21 @@
       "sha256": "5a757a9fd04f36d53f26db0c2fb55cadc3b0d314b3ce75530dccf41ae454f8c0"
     },
     "announced": "2026-10-21"
+  },
+  {
+    "company": "Brockhaus Technologies AG",
+    "ticker": "BKHT",
+    "isin": "DE000A2GSU42",
+    "offer_ref": "2026-09",
+    "announced": "2026-09-24",
+    "security": "https://www.brockhaus-technologies.com/de/brockhaus-technologies-ag-startet-oeffentliches-aktienrueckkaufangebot-im-volumen-von-rund-e-90-millionen-ueber-den-erwerb-von-bis-zu-3-592-000-aktien/",
+    "terms": {
+      "url": "https://www.brockhaus-technologies.com/de/brockhaus-technologies-ag-startet-oeffentliches-aktienrueckkaufangebot-im-volumen-von-rund-e-90-millionen-ueber-den-erwerb-von-bis-zu-3-592-000-aktien/",
+      "sha256": "30e4b63ed01774c7e71255d7501d69cda4058283a992a7c5287a8a7b6466d404"
+    },
+    "results": {
+      "url": "https://www.brockhaus-technologies.com/de/brockhaus-technologies-ag-erfolgreicher-abschluss-des-oeffentlichen-aktienrueckkaufangebots-mit-einem-volumen-von-rund-e-90-mio/",
+      "sha256": "875ee8450904fa6293ed267d74d29c29cfa27078a69fa3c202aded5881cb2e1e"
+    }
   }
 ]

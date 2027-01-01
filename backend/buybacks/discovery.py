@@ -1,5 +1,6 @@
 """Standard-library GitHub Actions worker. Never visit news links or pass our token to feeds."""
 import csv
+from collections import Counter
 import hashlib
 import html
 import io
@@ -102,6 +103,16 @@ def field(xml, tag):
     return xml.partition(b'<' + tag + b'>')[2].partition(b'<')[0].decode()
 
 
+LEGAL_NAME = re.compile(r'\b(?:AG|SE|KGaA|Inc\.?|Corp\.?|Ltd\.?|PLC|NV|SA|GmbH)$', re.I)
+
+
+def preferred_name(names):
+    """Prefer legal names corroborated across venues over abbreviations and obsolete names."""
+    counts = Counter(name.casefold() for name in names)
+    return max(names, key=lambda n: (bool(LEGAL_NAME.search(n)), len(n) >= 5,
+                                     counts[n.casefold()], not n.isupper(), -len(n)))
+
+
 def directory(day, files):
     codes = csv.DictReader(io.StringIO(transfer(MIC, 8_000_000).decode('utf-8-sig')))
     markets = {r['MIC'] for r in codes if r['ISO COUNTRY CODE (ISO 3166)'] == 'DE'
@@ -121,11 +132,11 @@ def directory(day, files):
             name = html.unescape(field(record, b'FullNm')).strip()
             if not name or not re.fullmatch('[A-Z0-9]{20}', lei):
                 continue
-            current = rows.setdefault(isin, [lei, name, set()])
+            name = re.split(r'\s+(?:inhaber-?|namens-?|ordinary shares|reg\.? sh|shrs\b|cmn\b)', name, flags=re.I)[0]
+            current = rows.setdefault(isin, [lei, [], set()])
+            current[1].append(name)
             current[2].add(mic)
-            if len(name) < len(current[1]) and len(name) >= 5:
-                current[1] = name
-    return [[isin, lei, name, sorted(venues)] for isin, (lei, name, venues) in sorted(rows.items())]
+    return [[isin, lei, preferred_name(names), sorted(venues)] for isin, (lei, names, venues) in sorted(rows.items())]
 
 
 def news_url(url):
@@ -193,7 +204,8 @@ def scan(state, backfill=None):
         pending = list(slots(end, state[feed]))
         if backfill and backfill not in state[feed]:
             pending.insert(0, backfill)
-        for key in dict.fromkeys(pending[:20]):
+        # A delayed schedule can leave far more than 20 missing quarters.
+        for key in dict.fromkeys(pending):
             try:
                 blob = transfer(GKG + key + '.' + suffix + 'gkg.csv.zip', 60_000_000)
                 count, hits = articles(blob)
@@ -215,7 +227,7 @@ def main():
             raise ValueError('Invalid UTC quarter hour')
     try:
         day, files = full_files()
-        if not state['directory'] or day > state['directory']:
+        if not state['directory'] or day > state['directory'] or os.getenv('REFRESH_DIRECTORY') == 'true':
             print('FIRDS', day, api(dict(day=day, rows=directory(day, files))))
     except Exception as exc:
         if not state['directory']:

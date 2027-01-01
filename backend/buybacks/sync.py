@@ -15,15 +15,30 @@ from .store import clock_alerts, db, historical, stage
 log = logging.getLogger(__name__)
 
 
-def claim(pool):
+def claim(pool, *, automatic=False):
     with db(pool) as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtext('bourse.tender.sync'))")
         cur.execute("""UPDATE tender.runs SET finished=now(),outcome='failed'
                        WHERE outcome='running' AND started<now()-interval '15 minutes'""")
+        cooldown = timedelta(hours=1) if automatic else timedelta(minutes=5)
         if cur.execute("""SELECT 1 FROM tender.runs WHERE outcome='running'
-                    OR started>now()-interval '5 minutes'""").fetchone():
+                    OR started>now()-%s""", (cooldown,)).fetchone():
             return None
         return cur.execute("INSERT INTO tender.runs DEFAULT VALUES RETURNING id").fetchone()['id']
+
+
+def keep_current(pool, stop):
+    """Cover scheduler delays on awake instances. Give the waking workflow first priority."""
+    if stop.wait(30):
+        return
+    while not stop.is_set():
+        try:
+            job = claim(pool, automatic=True)
+            if job:
+                run(pool, job)
+        except Exception:
+            log.exception('Could not run automatic tender refresh')
+        stop.wait(300)
 
 
 def refresh_quotes(pool):

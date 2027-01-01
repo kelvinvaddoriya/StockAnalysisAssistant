@@ -334,3 +334,55 @@ def test_streamed_sources_ignore_xml_header_and_decode_titles():
     fields[4] = 'https://news.example/abc'
     fields[26] = '<PAGE_TITLE>SAP SE Aktienr&#xfc;ckkaufangebot</PAGE_TITLE>'
     assert articles(bundle('a.csv', '\t'.join(fields))) == (1, {fields[4]: 'SAP SE Aktienrückkaufangebot'})
+
+
+def test_venue_names_prefer_corroborated_issuer_over_abbreviations():
+    from buybacks.discovery import preferred_name
+    names = ['EXAMPLE TECHN. NA O.N.', 'Example Technologies AG', 'EXAMPLE TECHNOLOGIES AG', 'Old Holding AG']
+    assert preferred_name(names) == 'Example Technologies AG'
+
+
+def test_delayed_schedule_catches_up_both_feeds(monkeypatch):
+    from buybacks import discovery
+    end = datetime(2026, 11, 12, 12, tzinfo=timezone.utc)
+    state = {feed: ['20261112030000'] for feed in discovery.FEEDS}
+    posted = []
+    monkeypatch.setattr(discovery, 'latest', lambda feed: end)
+    monkeypatch.setattr(discovery, 'transfer', lambda url, limit: b'feed')
+    monkeypatch.setattr(discovery, 'articles', lambda data: (1, {}))
+
+    def submit(payload):
+        posted.append((payload['feed'], payload['stamp']))
+        return {'added': 0}
+
+    monkeypatch.setattr(discovery, 'api', submit)
+    assert discovery.scan(state) == []
+    assert len(set(posted)) == 72
+    for feed in state:
+        assert (feed, '20261112031500') in posted
+        assert (feed, '20261112120000') in posted
+
+
+def test_awake_worker_obeys_database_lease_and_hourly_cooldown(database):
+    assert sync.claim(database, automatic=True)
+    assert sync.claim(database) is None
+    with db(database) as cur:
+        cur.execute("UPDATE tender.runs SET started=now()-interval '30 minutes', outcome='ok', finished=now()")
+    assert sync.claim(database, automatic=True) is None
+    with db(database) as cur:
+        cur.execute("UPDATE tender.runs SET started=now()-interval '61 minutes'")
+    assert sync.claim(database, automatic=True)
+    assert sync.claim(database, automatic=True) is None
+
+
+def test_issuer_window_and_split_allocation_results():
+    terms = parse('Der Vorstand der Beispiel AG (ABC, ISIN: DE0006942808) beschließt '
+                  'ein öffentliches Aktienrückkaufangebot zum Kaufpreis von € 12,00. '
+                  'Die Frist zur Annahme des Rückkaufangebots beginnt am 28. September 2026 um 0:00 Uhr '
+                  'und endet am 09. Oktober 2026 um 24:00 Uhr')
+    assert terms['company'] == 'Beispiel AG'
+    assert terms['opens'] == '2026-09-28T00:00:00+02:00'
+    assert terms['closes'] == '2026-10-10T00:00:00+02:00'
+    results = parse('Aktienrückkaufangebot. Es wurden insgesamt 1.200 Aktien wirksam angedient. '
+                    '900 Aktien zurückerworben. Insgesamt hat Beispiel 1.000 eigene Aktien erworben.')
+    assert results == {'result': True, 'accepted': 1000, 'tendered': 1200}

@@ -5,6 +5,7 @@ import time
 import atexit
 import logging
 import threading
+from contextlib import asynccontextmanager
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from uuid import UUID
@@ -47,10 +48,20 @@ else:
     db = None
     log.warning('SUPABASE_URL / SUPABASE_KEY not set — chat history disabled')
 
-# ---------------------------------------------------------------------------
-# FastAPI app
-# ---------------------------------------------------------------------------
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app):
+    stop = threading.Event()
+    if _db_url and len(os.getenv('BUYBACK_SYNC_TOKEN', '')) >= 32:
+        from buybacks.sync import keep_current
+        threading.Thread(target=keep_current, args=(_pool, stop), daemon=True, name='buyback-sync').start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
+app = FastAPI(lifespan=lifespan)
 
 
 def _clean_origin(raw: str) -> str:

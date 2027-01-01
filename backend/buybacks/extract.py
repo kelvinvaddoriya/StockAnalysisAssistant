@@ -49,6 +49,8 @@ def parse(text):
     if isin:
         out['isin'] = ''.join(isin.groups())
     company = re.search(r'Aktienrückkaufangebot der (.{2,95}? (?:AG|SE|KGaA))\b', lead, re.I)
+    if not company:
+        company = re.search(r'Der Vorstand der (.{2,90}? (?:AG|SE|KGaA)) \(.{1,15}, ISIN:', lead, re.I)
     if company:
         out['company'] = company[1]
     extract_terms(lead, out)
@@ -59,7 +61,7 @@ def parse(text):
         out['price'] = amendment[1].replace(',', '.')
     if re.search(r'(?:angebot.{0,70}(?:aufgehoben|zurückgezogen|abgesagt)|offer (?:is )?cancelled)', lead, re.I):
         out['cancelled'] = True
-    if re.search('Endergebnis|Endgültigen Aktienzahl|zurückerworbenen|final results', lead, re.I):
+    if re.search('Endergebnis|Endgültigen Aktienzahl|zurückerworbenen|final results|wirksam angedient', lead, re.I):
         extract_results(lead, out)
     return out
 
@@ -81,8 +83,8 @@ def extract_terms(lead, out):
 
 
 def extract_window(lead, out):
-    for key, prefix in [('opens', r'Annahmefrist\s*:\s*'),
-                        ('closes', r'(?:bis |Ablauf der Annahmefrist am )(?:einschließlich )?')]:
+    for key, prefix in [('opens', r'(?:Annahmefrist\s*:\s*|Frist zur Annahme des Rückkaufangebots beginnt am )'),
+                        ('closes', r'(?:bis |Ablauf der Annahmefrist am |und endet am )(?:einschließlich )?')]:
         for match in re.finditer(prefix + '(' + DATE + r')[, (]+(?:um )?(\d{1,2}):(\d\d) Uhr', lead, re.I):
             out[key] = instant(*match.groups())
     for key, prefix in [('opens', r'opens|starts|from'), ('closes', r'closes|ends|extended to|until')]:
@@ -98,9 +100,11 @@ def extract_window(lead, out):
 def extract_results(lead, out):
     out['result'] = True
     submitted = re.search(NUM + r' (?:TLG- ?)?Aktien(?: \(.{0,180}?\)| der Gesellschaft)? '
-                          r'(?:zum Rückkauf eingereicht worden|angedient worden)', lead, re.I)
+                          r'(?:zum Rückkauf eingereicht worden|angedient worden|wirksam angedient)', lead, re.I)
     accepted = re.search(r'(?:Gesamtzahl |Endgültige Aktienanzahl .{0,75}?)' + NUM +
                          r' (?:TLG-Aktien|im Angebot zurückgekaufte Aktien)', lead, re.I)
+    if not accepted:
+        accepted = re.search(r'Insgesamt hat .{1,90}? ' + NUM + ' eigene Aktien erworben', lead, re.I)
     millions = re.search(r'zurückerworbenen (\d+,\d+) Mio\. Aktien', lead)
     final = re.search(r'Endgültige Kaufpreis beträgt ' + MONEY, lead, re.I)
     if submitted:

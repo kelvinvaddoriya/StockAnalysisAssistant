@@ -37,7 +37,7 @@ def install_directory(cur, data):
         raise HTTPException(422, 'Invalid reference snapshot')
     cur.execute("SELECT pg_advisory_xact_lock(hashtext('bourse.directory'))")
     previous = cur.execute('SELECT max(as_of) AS day,count(*) n FROM tender.universe').fetchone()
-    if previous['day'] and previous['day'] >= data.day:
+    if previous['day'] and previous['day'] > data.day:
         return {'updated': False}
     if len(data.rows) < previous['n'] * 0.8 or len(set(r[0] for r in data.rows)) != len(data.rows):
         raise HTTPException(422, 'Directory incomplete or duplicated')
@@ -89,7 +89,7 @@ def ingest(cur, batch):
         if len(issuers) != 1:
             continue
         lei, name = next(iter(issuers.items()))
-        normalized = words(hits[url])
+        normalized = words(re.sub(r'\b(?:eur|euro)\b|€', ' EUR ', hits[url], flags=re.I))
         event = 'report'
         if re.search(r'endergebnis|schlussmeldung|results?|zuteilung|annahmequote', normalized):
             event = 'results'

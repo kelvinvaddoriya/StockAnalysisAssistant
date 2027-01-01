@@ -21,6 +21,7 @@ ROOTS = {
     'www.united-internet.de': ['/investor-relations/aktie/aktienrueckkauf/', '/investor-relations/publikationen/meldungen/'],
     'www.tlg.de': ['/investor-relations/aktienruckkauf'],
     'www.westag.de': ['/de/investor-relations/aktie/aktienrueckkauf/'],
+    'www.brockhaus-technologies.com': ['/de/news/investoren-news/'],
 }
 AGENT = 'BourseTenderTracker/1.0 (+https://stock-analysis-assistant.vercel.app/)'
 INDEXES = ['https://' + host + path for host, paths in ROOTS.items() for path in paths]

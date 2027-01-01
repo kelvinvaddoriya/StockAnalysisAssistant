@@ -8,6 +8,10 @@ on:
         description: Optional historical GDELT UTC slot (YYYYMMDDhhmm00)
         required: false
         type: string
+      refresh_directory:
+        description: Rebuild names from the latest complete FIRDS release
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -35,4 +39,5 @@ jobs:
         env:
           BUYBACK_SYNC_TOKEN: ${{ secrets.BUYBACK_SYNC_TOKEN }}
           BACKFILL_SLOT: ${{ inputs.backfill_slot }}
+          REFRESH_DIRECTORY: ${{ inputs.refresh_directory }}
         run: python3 -u backend/buybacks/discovery.py
